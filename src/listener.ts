@@ -2541,7 +2541,9 @@ export const handleSessionExitRequest = (
     // sent it, so an unproven flood cannot spend the session's budget.
     const run = (): void => {
         if (!checkRateLimit(sessionName, undefined, SUBMIT_COST)) return void answer({ error: 'rate_limited' });
-        if (!sessionExists(sessionName)) return void answer({ error: 'unknown_session' });
+        // The inventory, not bare tmux existence: only a hwip-* session whose pane runs an agent is this daemon's to
+        // end. Any other tmux session on the machine, or a hwip-* pane left at a bare shell, answers as unknown.
+        if (!isInventoried(sessionName)) return void answer({ error: 'unknown_session' });
         void (async () => {
             if (await endBySignals(sessionName)) {
                 log(`⏻ exit ${sessionName}: ended`);

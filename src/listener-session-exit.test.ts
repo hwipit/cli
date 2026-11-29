@@ -25,13 +25,15 @@ let diesAfterSignals: number | null = 1;
 let signalsSeen = 0;
 /** Pane id → session name, as the sweep pinned them (send-keys targets pane ids). */
 let paneNameById = new Map<string, string>();
+/** What a session's pane is running, when it is not the default agent (`node` started as `claude`). */
+let paneCommandOf = new Map<string, { current: string; start: string }>();
 
 const fakeTmux = (args: readonly string[]) => {
     const a = args[0] === '-S' ? args.slice(2) : args;
     tmuxCalls.push([...a]);
     if (a[0] === 'list-panes') {
         const rows = liveSessions
-            .map((n, i) => [n, '0', '1700000000', '1700000000', '0', '0', `%${i}`, 'node', 'claude', '/tmp/proj', '1234', '', '', '', ''].join(FIELD_SEP))
+            .map((n, i) => [n, '0', '1700000000', '1700000000', '0', '0', `%${i}`, paneCommandOf.get(n)?.current ?? 'node', paneCommandOf.get(n)?.start ?? 'claude', '/tmp/proj', '1234', '', '', '', ''].join(FIELD_SEP))
             .join('\n');
         paneNameById = new Map(liveSessions.map((n, i) => [`%${i}`, n]));
         return { status: 0, stdout: rows + '\n', stderr: '' };
@@ -117,6 +119,7 @@ describe('agent.session.exit.request — ending a running session', () => {
         tmuxCalls = [];
         sent = [];
         liveSessions = ['hwip-api'];
+        paneCommandOf = new Map();
         diesAfterSignals = 1;
         signalsSeen = 0;
         rmSync(join(TMP, 'state'), { recursive: true, force: true });
@@ -124,6 +127,28 @@ describe('agent.session.exit.request — ending a running session', () => {
     afterEach(() => {
         vi.useRealTimers();
         vi.restoreAllMocks();
+    });
+
+    describe('which sessions it will end', () => {
+        // Only what the inventory lists is reachable — a hwip-* session whose pane runs an agent. Any other tmux
+        // session on the machine, or a hwip-* one left at a bare shell, is not this daemon's to send keys to.
+        it('refuses a tmux session outside hwip-*, sending it nothing', async () => {
+            liveSessions = ['hwip-api', 'plainshell'];
+            expect(ask({ sessionName: 'plainshell' })).toBe(true);
+            await runOutTheSequence();
+            expect(sent).toEqual([expect.objectContaining({ sessionName: 'plainshell', error: 'unknown_session' })]);
+            expect(signals()).toEqual([]);
+            expect(liveSessions).toContain('plainshell');
+        });
+
+        it('refuses a hwip-* session whose pane is a bare shell, sending it nothing', async () => {
+            paneCommandOf.set('hwip-api', { current: 'zsh', start: 'zsh' });
+            expect(ask()).toBe(true);
+            await runOutTheSequence();
+            expect(sent).toEqual([expect.objectContaining({ sessionName: 'hwip-api', error: 'unknown_session' })]);
+            expect(signals()).toEqual([]);
+            expect(liveSessions).toContain('hwip-api');
+        });
     });
 
     describe('routing', () => {
@@ -178,15 +203,6 @@ describe('agent.session.exit.request — ending a running session', () => {
     // binary — typing a guess puts it at whatever prompt is actually there.
     it('sends only signals for an agent with no known quit command', async () => {
         remember('codex');
-        diesAfterSignals = null;
-
-        ask();
-        await runOutTheSequence();
-
-        expect(signals()).toEqual([['C-c'], ['C-d'], ['C-d']]);
-    });
-
-    it('sends only signals for a session this machine never recorded', async () => {
         diesAfterSignals = null;
 
         ask();
@@ -291,6 +307,7 @@ describe('agent.session.exit.request — sealed', () => {
         tmuxCalls = [];
         sent = [];
         liveSessions = ['hwip-api'];
+        paneCommandOf = new Map();
         diesAfterSignals = 1;
         signalsSeen = 0;
         setSubscriberTrust(trustEveryKey);

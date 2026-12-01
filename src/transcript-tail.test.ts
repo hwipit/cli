@@ -475,6 +475,50 @@ describe('projectTranscriptEntries', () => {
         expect(events).toEqual([]);
     });
 
+    it('does not show a compaction summary as something the person said', () => {
+        // The shape Claude Code writes after /compact or an auto-compaction, measured in local transcripts.
+        const events = projectTranscriptEntries([
+            line({
+                type: 'user',
+                isCompactSummary: true,
+                isVisibleInTranscriptOnly: true,
+                message: {
+                    role: 'user',
+                    content: 'This session is being continued from a previous conversation that ran out of context.\n\nSummary:\n1. ...',
+                },
+            }),
+            userLine('next step'),
+        ]);
+
+        expect(events).toEqual([{ kind: 'prompt', text: 'next step' }]);
+    });
+
+    it('keeps a `!` shell line as the person typed it, and never what it printed', () => {
+        const events = projectTranscriptEntries([
+            line({ type: 'user', message: { role: 'user', content: '<bash-input>git status</bash-input>' } }),
+            line({
+                type: 'user',
+                origin: { kind: 'human' },
+                message: { role: 'user', content: '<bash-stdout>On branch main\nsecret.txt</bash-stdout><bash-stderr></bash-stderr>' },
+            }),
+        ]);
+
+        expect(events).toEqual([{ kind: 'prompt', text: '! git status' }]);
+        expect(JSON.stringify(events)).not.toContain('secret.txt');
+    });
+
+    it('drops the paste marker of an attached image from the typed text', () => {
+        const events = projectTranscriptEntries([
+            line({
+                type: 'user',
+                origin: { kind: 'human' },
+                message: { role: 'user', content: [{ type: 'text', text: '[Image #31] why is this empty?' }, { type: 'image' }] },
+            }),
+        ]);
+
+        expect(events).toEqual([{ kind: 'prompt', text: 'why is this empty?' }]);
+    });
+
     it('keeps a slash command as the person\'s turn, named by the command', () => {
         const events = projectTranscriptEntries([
             line({

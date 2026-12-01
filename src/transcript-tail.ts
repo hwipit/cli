@@ -676,7 +676,11 @@ const contentBlocks = (entry: Record<string, unknown>): Record<string, unknown>[
  * phone screen, attributed to the user — and there is no bound on what a future
  * notification carries.
  */
-const SYNTHETIC_BLOCKS = /<(task-notification|system-reminder|local-command-caveat|local-command-stdout|command-message|command-name|command-args)>[\s\S]*?<\/\1>/g;
+const SYNTHETIC_BLOCKS =
+    /<(task-notification|system-reminder|local-command-caveat|local-command-stdout|local-command-stderr|command-message|command-name|command-args|bash-input|bash-stdout|bash-stderr)>[\s\S]*?<\/\1>/g;
+
+/** `<bash-input>git status</bash-input>` — a line run with `!` at the prompt; its `<bash-stdout>` stays on this machine. */
+const BASH_INPUT = /<bash-input>([\s\S]*?)<\/bash-input>/;
 
 /** `<command-name>/simplify</command-name>` — the one wrapper worth keeping, as what it names. */
 const COMMAND_NAME = /<command-name>([^<]*)<\/command-name>/;
@@ -722,7 +726,8 @@ const promptTextOf = (entry: Record<string, unknown>): string | null => {
 };
 
 const typedTextOf = (entry: Record<string, unknown>): string | null => {
-    if (entry.type !== 'user' || entry.isMeta) return null;
+    // Claude Code's post-compaction summary is a user entry with no `origin`, flagged `isCompactSummary`.
+    if (entry.type !== 'user' || entry.isMeta || entry.isCompactSummary) return null;
     if (!isHumanTurn(entry)) return null;
     const message = entry.message;
     if (!message || typeof message !== 'object') return null;
@@ -753,12 +758,15 @@ const typedTextOf = (entry: Record<string, unknown>): string | null => {
 const stripAttachmentMarkers = (text: string): string => {
     const name = text.match(COMMAND_NAME)?.[1]?.trim();
     const args = text.match(COMMAND_ARGS)?.[1]?.trim();
-    const body = text.replace(SYNTHETIC_BLOCKS, '');
+    const shell = text.match(BASH_INPUT)?.[1]?.trim();
+    const stripped = text.replace(SYNTHETIC_BLOCKS, '');
+    const body = shell ? `! ${shell}\n${stripped}` : stripped;
     // A slash command is a person's turn, and its name and arguments are the
     // whole of what they said — the wrapper around them is not.
     const command = name && args ? `${name} ${args}` : name;
     const withCommand = command ? `${command}\n${body}` : body;
-    return withCommand.replace(/\[Image:[^\]]*\]/g, '').replace(/\n{3,}/g, '\n\n');
+    // `[Image #3]` is the paste marker in the typed text; the image is not on this wire.
+    return withCommand.replace(/\[Image(?::[^\]]*| #\d+)\]/g, '').replace(/\n{3,}/g, '\n\n');
 };
 
 /** Trimmed, or null when nothing survived — a message that was only an attachment. */

@@ -656,6 +656,33 @@ export const tmuxMissingMessage = (command: string, plan: TmuxInstallPlan): stri
 const tmuxMissing = (command: string): string | undefined =>
     tmuxMissingMessage(command, planTmuxInstall({ resolve: resolveCommand, platform: process.platform }));
 
+/**
+ * What to say when the tmux server already running is another version than
+ * the `tmux` on PATH — the state a package upgrade leaves behind, since it
+ * swaps the binary but not the server started before it. A newer client
+ * attaching to that server can die at once with "open terminal failed: not a
+ * terminal" (measured: client 3.8 against server 3.5a), which reads like a
+ * terminal problem. Undefined when they match, or when either is unknown
+ * (`server` null = no server running). `installed` is `tmux -V` output.
+ * Exported for tests.
+ */
+export const tmuxServerMismatchNote = (installed: string, server: string | null): string | undefined => {
+    const client = installed.replace(/^tmux\s+/, '').trim();
+    const running = server?.trim();
+    if (!client || !running || client === running) return undefined;
+    return (
+        `hwip: tmux on PATH is ${client}, but the running tmux server is ${running} — it was started before tmux was upgraded,\n` +
+        `  and a newer client can fail to attach ("open terminal failed: not a terminal"). Restart the server once its\n` +
+        `  sessions can stop (\`tmux kill-server\` ends every session), or keep using the old tmux binary until then.`
+    );
+};
+
+/** The running tmux server's version (`#{version}`), null when no server answers. */
+const runningTmuxServerVersion = (): string | null => {
+    const r = spawnSync('tmux', ['display-message', '-p', '#{version}'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 });
+    return r.status === 0 ? (r.stdout ?? '').trim() || null : null;
+};
+
 /** What `handleAgentSession` does to the machine, swappable in tests. */
 export interface AgentSessionDeps {
     startListener?: () => Promise<void>;
@@ -732,6 +759,9 @@ export const handleAgentSession = async (
  */
 const launchTarget = async ({ kind, cmd, args, session, env: agentEnv }: SpawnTarget, what: string): Promise<number> => {
     const env = agentEnv ? { ...process.env, ...agentEnv } : process.env;
+    // Before the hand-off: once tmux replaces this process, nothing can explain its error.
+    const mismatch = kind === 'tmux-new' ? tmuxServerMismatchNote(installedTmuxVersion(), runningTmuxServerVersion()) : undefined;
+    if (mismatch) console.error(mismatch);
     if (kind === 'tmux-detached' && session) {
         const r = spawnSync(cmd, args, { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
         if (r.error || r.status !== 0) {
@@ -780,7 +810,8 @@ const launchTarget = async ({ kind, cmd, args, session, env: agentEnv }: SpawnTa
             // clue what went wrong. Only `tmux new` fails that way — telling
             // someone whose agent died inside a perfectly good pane to "run
             // from a plain shell pane" would send them after the wrong thing.
-            if (kind === 'tmux-new' && code && code !== 0 && dur < 2000) {
+            // A version mismatch was already named above; the TTY advice would send them after the wrong thing.
+            if (kind === 'tmux-new' && !mismatch && code && code !== 0 && dur < 2000) {
                 console.error(
                     `hwip: tmux exited ${code} after ${dur}ms.\n` +
                     `  If this terminal is itself inside tmux (or an iTerm/Warp\n` +

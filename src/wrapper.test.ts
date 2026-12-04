@@ -4,7 +4,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { checkoutOf } from './config.js';
-import { agentLaunchArgs, agentLaunchEnv, detectProjectDir, detectProjectName, handOffExec, herdrEnvArgs, herdrSessionArgs, installedTmuxVersion, inPaneNote, planShellSession, tmuxMissingMessage, readShellSessionState, sanitizeLabel, shellTargets, sessionSidecarArgs, splitAgentOptions, targetForAgent, tmuxSessionName } from './wrapper.js';
+import { agentLaunchArgs, agentLaunchEnv, detectProjectDir, detectProjectName, handOffExec, herdrEnvArgs, herdrSessionArgs, installedTmuxVersion, inPaneNote, planShellSession, tmuxMissingMessage, tmuxServerMismatchNote, readShellSessionState, sanitizeLabel, shellTargets, sessionSidecarArgs, splitAgentOptions, targetForAgent, tmuxSessionName } from './wrapper.js';
 import type { ProcessHandOff } from './wrapper.js';
 
 // TMUX is in here for two reasons: targetForAgent branches on it, and a
@@ -225,6 +225,24 @@ describe('tmuxMissingMessage', () => {
 
     it('says nothing when tmux is there', () => {
         expect(tmuxMissingMessage('cc', { kind: 'present', path: '/usr/bin/tmux' })).toBeUndefined();
+    });
+});
+
+describe('tmuxServerMismatchNote', () => {
+    it('names both versions when the server predates an upgrade', () => {
+        const note = tmuxServerMismatchNote('tmux 3.8', '3.5a');
+        expect(note).toContain('tmux on PATH is 3.8, but the running tmux server is 3.5a');
+        expect(note).toContain('tmux kill-server');
+    });
+
+    it('says nothing when client and server match', () => {
+        expect(tmuxServerMismatchNote('tmux 3.5a', '3.5a')).toBeUndefined();
+        expect(tmuxServerMismatchNote('tmux next-3.7', 'next-3.7')).toBeUndefined();
+    });
+
+    it('says nothing when no server runs or tmux -V did not answer', () => {
+        expect(tmuxServerMismatchNote('tmux 3.8', null)).toBeUndefined();
+        expect(tmuxServerMismatchNote('', '3.5a')).toBeUndefined();
     });
 });
 

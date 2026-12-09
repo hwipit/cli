@@ -1051,6 +1051,37 @@ const promptAnswered = (session: string, id: string | undefined, typed: boolean)
 };
 
 /**
+ * The state the detection rules give the agent on `session`'s pane right now, or null
+ * when no agent holds the foreground (a shell, `hwip sh`) or the pane cannot be read.
+ * A fresh capture, not the last sweep's: a dialog can open between two sweeps.
+ */
+const screenState = (session: string): AgentState | null => {
+    // A subagent pane is view-only, refused later without a tmux spawn: do not spend one here.
+    if (isSubagentSessionName(session)) return null;
+    // The sweep's detection (pane start or current command). `foregroundAgentFor` would miss the
+    // usual case: an agent that is the pane's own process leads the foreground group, and that
+    // reads as a pane at its shell.
+    const kind = detectRemoteAgent(readPaneInfo(session))?.kind;
+    if (!kind) return null;
+    const pane = capturePaneText(session);
+    return pane === null ? null : evaluateState(pane, kind as AgentKind, getActiveManifest()).state;
+};
+
+/**
+ * Refuse a message that would be typed into a dialog. Its Enter is not a submit
+ * there: it picks the highlighted answer. Measured 2026-12-09: with Claude Code
+ * showing a Bash permission prompt, a message pasted and submitted the way
+ * `injectKeys` does it chose "1. Yes", the command ran, and the text was lost.
+ * Input bound to the prompt (`ifPrompt`) is an answer and does not come here.
+ */
+const refusesWhileBlocked = (session: string, deps: HandlePushDeps): boolean => {
+    if ((deps.paneState ?? screenState)(session) !== 'blocked') return false;
+    log(`! ${session}: the agent is waiting in a dialog — a message would answer it; refusing`);
+    deps.noteRefusal?.('agent_blocked');
+    return true;
+};
+
+/**
  * The sealed prompt of each main session blocked in a dialog this listener can
  * read, added to a sweep's sessions before they are published. Here and not in
  * the sweep: the sweep runs on the inventory worker (inventory-offload.ts), a
@@ -5392,6 +5423,8 @@ interface HandlePushDeps {
     paneProbe?: (session: string) => PaneProbe | null;
     /** The pane's current text, for the `ifPrompt` check; defaults to a tmux capture. */
     capturePane?: (session: string) => string | null;
+    /** The agent's state on screen now, for the dialog check (`refusesWhileBlocked`); defaults to a fresh capture. */
+    paneState?: (session: string) => AgentState | null;
     /** Audit sink for input admitted into a marked shell; defaults to the state-dir log. */
     shellAudit?: (entry: ShellAuditEntry) => boolean;
     inject?: (session: string, text: string) => boolean;
@@ -6484,6 +6517,11 @@ const handlePushInner = async (
         }
         return promptAnswered(push.agentSessionName, push.ifPrompt, tryInject(push.agentSessionName, push.insert, deps, { submit: false, addressed }));
     }
+
+    // A message submits with Enter, and in a dialog Enter picks an answer. An insert has no
+    // Enter (it is how the phone answers a y/n prompt), and keys are how it escapes a dialog:
+    // both returned above.
+    if (push.ifPrompt === undefined && refusesWhileBlocked(push.agentSessionName, deps)) return false;
 
     // A shell refuses attachments (shellTextRefusal): say so before they land
     // on disk rather than after.

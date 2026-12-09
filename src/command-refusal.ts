@@ -43,6 +43,8 @@ export const COMMAND_REFUSALS = [
   'e2ee_required',
   /** The command was bound to a blocked prompt (`ifPrompt`) and the screen shows another one, or none. */
   'prompt_changed',
+  /** A message bound to no prompt, and the agent is waiting in a dialog: its Enter would pick an answer. */
+  'agent_blocked',
   /** A schedule request that is malformed, past a limit on one schedule, or names no schedule of that session. */
   'schedule_invalid',
   /** A schedule request that would make more schedules than a machine may have. */
@@ -100,7 +102,7 @@ export const reasonForPhone = (reason: CommandRefusal, sealed: boolean): Command
  * sealed, and a refusal that depends on it must not be told to the relay.
  */
 const SESSION_STATE_REFUSALS: readonly CommandRefusal[] = [
-  'rate_limited', 'unknown_session', 'subagent_view_only', 'shell_pane', 'inject_failed', 'prompt_changed',
+  'rate_limited', 'unknown_session', 'subagent_view_only', 'shell_pane', 'inject_failed', 'prompt_changed', 'agent_blocked',
 ];
 export const isSessionStateRefusal = (reason: CommandRefusal): boolean => SESSION_STATE_REFUSALS.includes(reason);
 

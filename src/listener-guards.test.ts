@@ -23,6 +23,7 @@ const base = (extra: Parameters<typeof handlePush>[1] = {}): Parameters<typeof h
     sendKeys: () => true,
     rateLimit: () => true,
     paneCwd: () => null,
+    paneState: () => null,
     ...extra,
 });
 
@@ -84,5 +85,47 @@ describe('keys never travel with text', () => {
 
     it('keys alone still go through', async () => {
         await expect(handlePush(push({ keys: ['enter'] }), base())).resolves.toBe(true);
+    });
+});
+
+describe('a message is not typed into a dialog', () => {
+    // Measured 2026-12-09: a message submitted into Claude Code's Bash permission prompt chose "1. Yes".
+    const blocked = () => 'blocked' as const;
+
+    it('a body is refused while the agent waits in a dialog, before a rate token or a download', async () => {
+        const reasons: string[] = [];
+        const inject = vi.fn(() => true);
+        const rateLimit = vi.fn(() => true);
+        const download = vi.fn(async () => ['/tmp/a.png']);
+        const ok = await handlePush(
+            push({ body: 'hello', files: [{ fileName: 'a.png', fileKey: 'k1' }] }),
+            base({ paneState: blocked, inject, rateLimit, downloadAttachments: download, reportRefusal: (r) => reasons.push(r.reason) }),
+        );
+        expect(ok).toBe(false);
+        expect(inject).not.toHaveBeenCalled();
+        expect(rateLimit).not.toHaveBeenCalled();
+        expect(download).not.toHaveBeenCalled();
+        expect(reasons).toEqual(['agent_blocked']);
+    });
+
+    it.each(['working', 'idle', 'unknown', null] as const)('a body is typed when the screen reads %s', async (state) => {
+        const inject = vi.fn(() => true);
+        const ok = await handlePush(push({ body: 'hello' }), base({ paneState: () => state, inject }));
+        expect(ok).toBe(true);
+        expect(inject).toHaveBeenCalledTimes(1);
+    });
+
+    it('an insert still goes in: it has no Enter, and it is how the phone answers a y/n prompt', async () => {
+        const insertText = vi.fn(() => true);
+        const ok = await handlePush(push({ insert: 'y' }), base({ paneState: blocked, insertText }));
+        expect(ok).toBe(true);
+        expect(insertText).toHaveBeenCalledWith('hwip-a', 'y');
+    });
+
+    it('keys still go in: they are how the phone answers or leaves a dialog', async () => {
+        const sendKeys = vi.fn(() => true);
+        const ok = await handlePush(push({ keys: ['escape'] }), base({ paneState: blocked, sendKeys }));
+        expect(ok).toBe(true);
+        expect(sendKeys).toHaveBeenCalledTimes(1);
     });
 });

@@ -134,7 +134,7 @@ describe('what the relay may learn', () => {
 
     it('puts only session-state reasons on a stream rejection', () => {
         const stateReasons = COMMAND_REFUSALS.filter(isSessionStateRefusal);
-        expect(stateReasons).toEqual(['rate_limited', 'unknown_session', 'subagent_view_only', 'shell_pane', 'inject_failed', 'prompt_changed']);
+        expect(stateReasons).toEqual(['rate_limited', 'unknown_session', 'subagent_view_only', 'shell_pane', 'inject_failed', 'prompt_changed', 'agent_blocked']);
     });
 });
 
@@ -175,7 +175,7 @@ describe('commandRefusedFrame', () => {
     it('lists every reason once', () => {
         expect(new Set(COMMAND_REFUSALS).size).toBe(COMMAND_REFUSALS.length);
         expect([...COMMAND_REFUSALS].sort()).toEqual([
-            'attachment_failed', 'e2ee_required', 'inject_failed', 'invalid_command', 'prompt_changed', 'rate_limited',
+            'agent_blocked', 'attachment_failed', 'e2ee_required', 'inject_failed', 'invalid_command', 'prompt_changed', 'rate_limited',
             'schedule_failed', 'schedule_invalid', 'schedule_limit', 'sealed_rejected', 'shell_input', 'shell_pane', 'subagent_view_only',
             'unknown_key', 'unknown_session',
         ]);

@@ -318,3 +318,22 @@ describe('hwip verify with a listener on another socket', () => {
         expect(await advice()).toMatch(/load and start the service: hwip listener --install-service$/);
     });
 });
+
+describe('hwip verify with no listener running', () => {
+    const advice = async (): Promise<string> => {
+        await verify({ json: true });
+        const report = JSON.parse(logs[0]);
+        return report.checks.find((c: { label: string }) => c.label.startsWith('listener not running')).label;
+    };
+
+    it('says `hwip cc` starts it', async () => {
+        expect(await advice()).toContain('`hwip cc` starts it');
+    });
+
+    it('says to load and start a service the manager does not hold, which `hwip cc` cannot', async () => {
+        host.rows = [{ label: 'registered but launchd is not running it', state: 'warn', unloaded: true }];
+        const label = await advice();
+        expect(label).toContain('hwip listener --install-service');
+        expect(label).not.toContain('`hwip cc`');
+    });
+});

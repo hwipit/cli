@@ -17,6 +17,7 @@ const svc = vi.hoisted(() => ({
     installService: vi.fn(async () => ({ ok: true, notes: [] as string[] })),
     uninstallService: vi.fn(async () => ({ ok: true, notes: [] as string[] })),
     serviceInstalled: vi.fn(() => false),
+    serviceLoaded: vi.fn(() => true),
     restartService: vi.fn(() => ({ ok: true, notes: ['restarted'] })),
     stopService: vi.fn(() => ({ ok: true, notes: ['unloaded'] })),
     serviceStatus: vi.fn(() => ({
@@ -37,6 +38,7 @@ vi.mock('./listener-service.js', async (importOriginal) => ({
     uninstallService: () => svc.uninstallService(),
     serviceStatus: () => svc.serviceStatus(),
     serviceInstalled: () => svc.serviceInstalled(),
+    serviceLoaded: () => svc.serviceLoaded(),
     restartService: () => svc.restartService(),
     stopService: () => svc.stopService(),
 }));
@@ -65,6 +67,7 @@ afterEach(() => {
     proc.startListenerDetached.mockResolvedValue({ kind: 'running' });
     proc.awaitServiceListener.mockResolvedValue({ kind: 'running' });
     svc.serviceInstalled.mockReturnValue(false);
+    svc.serviceLoaded.mockReturnValue(true);
     svc.restartService.mockReturnValue({ ok: true, notes: ['restarted'] });
 });
 
@@ -315,5 +318,25 @@ describe('hwip listener --service-status wording', () => {
             expect(await handleListener({ 'service-status': true })).toBe(0);
             expect(lines).toEqual(['hwip listener: login-time service needs systemd (`systemctl --user`) or macOS launchd.']);
         });
+    });
+});
+
+describe('hwip listener --restart when the service manager refuses', () => {
+    const errors = async (loaded: boolean): Promise<string> => {
+        svc.serviceInstalled.mockReturnValue(true);
+        svc.serviceLoaded.mockReturnValue(loaded);
+        svc.restartService.mockReturnValue({ ok: false, reason: 'launchctl kickstart failed', notes: [] } as never);
+        expect(await handleListener({ restart: true })).toBe(1);
+        return vi.mocked(console.error).mock.calls.flat().join('\n');
+    };
+
+    it('says to load and start a service that is not loaded', async () => {
+        expect(await errors(false)).toContain('hwip listener --install-service');
+    });
+
+    it('adds no load advice for a loaded one', async () => {
+        const said = await errors(true);
+        expect(said).toContain('launchctl kickstart failed');
+        expect(said).not.toContain('--install-service');
     });
 });

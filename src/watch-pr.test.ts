@@ -64,6 +64,8 @@ describe('watch-pr', () => {
         expect(h.sent).toHaveLength(1);
         expect(h.sent[0]).toContain('acme/app#12 at abcdef0');
         expect(h.sent[0]).toContain(failed.url);
+        expect(h.sent[0]).toContain('CI failed (2 checks)');
+        expect(h.sent[0]).not.toContain('deploy/preview');
         expect(h.sent[0]).not.toContain(failed.title);
     });
 
@@ -212,6 +214,15 @@ describe('watch-pr', () => {
 
         expect(h.errors.join()).toContain('rate limited');
         expect(h.asked).toHaveLength(1);
+    });
+
+    it('state: polls that keep failing are said on the phone, once', async () => {
+        const down = new Error('bad credentials');
+        const h = harness([{ ...failed, statusCheckRollup: [] }, down, down, down, down, down, down, down]);
+
+        await watch(h);
+
+        expect(h.notes.map((n) => n.title).filter((t) => t.includes('cannot read'))).toHaveLength(1);
     });
 
     it('state: a first poll that fails ends the watch', async () => {

@@ -104,6 +104,7 @@ export const runGh = (args: readonly string[]): Promise<string> =>
         const env = { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' };
         execFile('gh', args, { env, timeout: GH_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 }, (err, stdout, stderr) => {
             if (!err) return resolve(stdout);
+            if (err.killed) return reject(new Error(`gh did not answer within ${GH_TIMEOUT_MS / 1000}s`));
             const why = stderr.split('\n').filter((line) => line && !/^(hint:|\s)/.test(line)).join(' ');
             reject(new Error(oneLine(why || err.message, 500)));
         });
@@ -182,6 +183,8 @@ const troubleOf = (view: PrView, seen: ReadonlySet<string>): Event | null => {
     if (pending) return null;
     const keys: string[] = [];
     const whats: string[] = [];
+    // What is typed: whoever opens a pull request names its checks, so no name goes into the session.
+    const typed: string[] = [];
     const lines: string[] = [];
     const ci = `ci:${view.headRefOid}`;
     if (failed.length > 0 && !seen.has(ci)) {
@@ -189,19 +192,21 @@ const troubleOf = (view: PrView, seen: ReadonlySet<string>): Event | null => {
             + (failed.length > MAX_NAMED_CHECKS ? ` +${failed.length - MAX_NAMED_CHECKS} more` : '');
         keys.push(ci);
         whats.push(`CI failed: ${names}`);
+        typed.push(`CI failed (${failed.length} ${failed.length === 1 ? 'check' : 'checks'})`);
         lines.push(...failed.slice(0, MAX_NAMED_CHECKS).map((c) => `${c.name} ${c.url}`));
     }
     const conflict = `conflict:${view.headRefOid}`;
     if (view.mergeable === 'CONFLICTING' && !seen.has(conflict)) {
         keys.push(conflict);
         whats.push('conflicts with its base');
+        typed.push('conflicts with its base');
     }
     if (keys.length === 0) return null;
     return {
         keys,
         title: `PR #${view.number} ${whats.join(', ')}`,
         body: [oneLine(view.title, 200), `head ${view.headRefOid.slice(0, 7)}`, ...lines, view.url].join('\n'),
-        message: typedLine(view, whats.join(', ')),
+        message: typedLine(view, typed.join(', ')),
     };
 };
 
@@ -256,7 +261,11 @@ const deliver = async (event: Event, url: string, state: WatchState, deps: Watch
         return;
     }
     state.add(event.keys);
-    if (!outcome.answered || ('actionId' in outcome && outcome.actionId !== 'fix')) return;
+    if (!outcome.answered) {
+        deps.err(`${title}: not answered (${outcome.reason}${outcome.error ? `, ${outcome.error}` : ''}), and not asked again`);
+        return;
+    }
+    if (('actionId' in outcome && outcome.actionId !== 'fix')) return;
     const typed = 'value' in outcome ? ` From the user: ${outcome.value}` : '';
     try {
         await deps.send(event.message + typed);
@@ -266,6 +275,9 @@ const deliver = async (event: Event, url: string, state: WatchState, deps: Watch
         await deps.notify({ title: 'hwip watch-pr could not reach the agent', body: `${title}\n${errorText(err)}`, url });
     }
 };
+
+/** Polls failing in a row before the phone hears that the watch has gone blind. */
+const FAILURES_BEFORE_NOTICE = 5;
 
 /** Kept once the first watch has taken note of what was already on the pull request. */
 const BASELINE = 'baseline';
@@ -279,6 +291,8 @@ export const runWatchPr = async (options: WatchOptions, deps: WatchDeps): Promis
     let state: WatchState | undefined;
     const waiting = new Set<string>();
     let me = '';
+    let url = '';
+    let failures = 0;
     for (;;) {
         try {
             const view = await deps.view(selector);
@@ -286,6 +300,7 @@ export const runWatchPr = async (options: WatchOptions, deps: WatchDeps): Promis
                 // Before the state is taken: a watch that cannot tell its own remarks does not start.
                 me = await deps.login();
                 state = deps.state(view.url);
+                url = view.url;
                 // From here on the same pull request, whatever branch is checked out later.
                 selector = view.url;
                 deps.log(`watching ${refOf(view)} every ${options.intervalSeconds}s`);
@@ -329,10 +344,17 @@ export const runWatchPr = async (options: WatchOptions, deps: WatchDeps): Promis
                 await deps.notify({ title: `PR #${view.number} is ready to merge`, body: oneLine(view.title, 200), url: view.url });
                 state.add([ready]);
             }
+            failures = 0;
         } catch (err) {
             deps.err(errorText(err));
             // Nothing watched yet: a wrong number or no `gh` login will not mend by waiting.
             if (!state) return 1;
+            failures += 1;
+            // Said once an outage: from the phone, silence reads as nothing happening.
+            if (failures === FAILURES_BEFORE_NOTICE) {
+                await deps.notify({ title: 'hwip watch-pr cannot read the pull request', body: oneLine(errorText(err), 300), url })
+                    .catch((failed: unknown) => deps.err(errorText(failed)));
+            }
         }
         await deps.sleep(options.intervalSeconds * 1000);
     }
@@ -349,7 +371,9 @@ export const fileState = (dir: string, url: string, pid = process.pid): WatchSta
     mkdirHandedBack(dir, 0o700);
     try {
         writeFileSync(lock, String(pid), { flag: 'wx', mode: 0o600 });
-    } catch {
+    } catch (err) {
+        // Anything but a lock already there — no permission, a full disk — is the error to report.
+        if (!(err instanceof Error && 'code' in err && err.code === 'EEXIST')) throw err;
         const holder = Number(readFileSync(lock, 'utf8'));
         if (holder > 0 && holder !== pid && processAlive(holder)) {
             throw new Error(`this pull request is already watched by process ${holder}`);

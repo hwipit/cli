@@ -18,6 +18,7 @@ const deps = (over: Partial<StatusDeps> = {}): StatusDeps => ({
     localPublicKey: () => KEY_A,
     listener: () => ({ pid: 42, version: VERSION }),
     serviceRows: () => [],
+    serviceElsewhere: () => false,
     installs: () => [{ bin: '/p/bin/hwip', real: '/p/lib/cli.js', kind: 'npm', prefix: '/p', version: VERSION, current: true }],
     latestVersion: async () => VERSION,
     plugin: () => ({ installed: true, pin: VERSION }),
@@ -138,11 +139,16 @@ describe('hwip status checks', () => {
         expect(listDevices).not.toHaveBeenCalled();
     });
 
-    it('fixes a service that is only down with a restart', async () => {
-        const fix = async (label: string, state: 'warn' | 'fail') =>
-            (await collectStatus(deps({ serviceRows: () => [{ label, state }] }))).find((c) => c.id === 'service')?.fix;
-        expect(await fix('registered but launchd is not running it', 'warn')).toBe('hwip listener --restart');
-        expect(await fix('service points at /gone', 'fail')).toBe('hwip listener --install-service');
+    it('suggests registering the service when a restart cannot do it', async () => {
+        const fix = async (over: Partial<StatusDeps>, id: string) =>
+            (await collectStatus(deps(over))).find((c) => c.id === id)?.fix;
+        const rows = () => [{ label: 'registered but launchd is not running it', state: 'warn' as const }];
+        const stale = () => ({ pid: 1, version: '1.0.0' });
+        expect(await fix({ serviceRows: rows }, 'service')).toBe('hwip listener --install-service');
+        expect(await fix({ serviceRows: rows, listener: () => null }, 'listener')).toBe('hwip listener --install-service');
+        expect(await fix({ listener: () => null }, 'listener')).toBe('hwip listener --restart');
+        expect(await fix({ listener: stale }, 'listener')).toBe('hwip listener --restart');
+        expect(await fix({ listener: stale, serviceElsewhere: () => true }, 'listener')).toBe('hwip listener --install-service');
     });
 
     // The real wiring, under an empty HOME: only GETs go out, nothing lands on disk.

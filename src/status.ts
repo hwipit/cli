@@ -12,7 +12,7 @@ import { readStoredDevicePublicKey } from './crypto.js';
 import { HwipHook } from './hwip-hook.js';
 import { findInstalls, type Install } from './installs.js';
 import { listenerDeviceId } from './listener-device-id.js';
-import { isListenerPid, runningListenerPid, runningListenerVersion } from './listener-process.js';
+import { isListenerPid, resolveCliPath, runningListenerPid, runningListenerVersion } from './listener-process.js';
 import { serviceHealthChecks, serviceStatus, type ServiceHealthRow } from './listener-service.js';
 import { redactSecrets } from './redact.js';
 import { claudeHasHwip } from './verify.js';
@@ -47,6 +47,8 @@ export interface StatusDeps {
     localPublicKey: () => string | null;
     listener: () => { pid: number; version: string | null } | null;
     serviceRows: () => ServiceHealthRow[];
+    /** The login-time service starts another build than this one: a restart would bring that one back. */
+    serviceElsewhere: () => boolean;
     installs: () => Install[];
     latestVersion: () => Promise<string | null>;
     /** The Claude Code plugin, or null without Claude Code. `pin`: the CLI version its npx fallback runs. */
@@ -76,6 +78,8 @@ export const claudePlugin = (
 
 const SERVER_TIMEOUT_MS = 8_000;
 const RESTART = 'hwip listener --restart';
+/** Registers the login-time service for this build and starts it — also one launchd has unloaded, which `--restart` cannot. */
+const REGISTER = 'hwip listener --install-service';
 
 export const statusDeps = (args: Record<string, string | boolean> = {}): StatusDeps => {
     const flag = (name: string): string | undefined => (typeof args[name] === 'string' ? args[name] : undefined);
@@ -111,6 +115,10 @@ export const statusDeps = (args: Record<string, string | boolean> = {}): StatusD
             // No login-time service is a choice, not a fault.
             return service.installed ? serviceHealthChecks(service) : [];
         },
+        serviceElsewhere: () => {
+            const service = serviceStatus();
+            return service.installed && service.cliPath !== resolveCliPath();
+        },
         installs: () => findInstalls(),
         latestVersion: () => fetchLatest('@hwip/cli', SERVER_TIMEOUT_MS),
         plugin: () => claudePlugin(),
@@ -121,11 +129,11 @@ const pass = (id: string, detail: string): HealthCheck => ({ id, state: 'pass', 
 const bad = (id: string, state: 'warn' | 'fail', code: string, detail: string, fix: string): HealthCheck =>
     ({ id, state, code, detail, fix });
 
-const listenerCheck = (listener: ReturnType<StatusDeps['listener']>, version: string): HealthCheck => {
-    if (!listener) return bad('listener', 'fail', 'listener-down', 'listener not running — the phone cannot reach agent sessions', RESTART);
+const listenerCheck = (listener: ReturnType<StatusDeps['listener']>, version: string, restart: string, start: string): HealthCheck => {
+    if (!listener) return bad('listener', 'fail', 'listener-down', 'listener not running — the phone cannot reach agent sessions', start);
     if (listener.version !== version) {
         return bad('listener', 'warn', 'listener-stale',
-            `listener (pid ${listener.pid}) runs ${listener.version ?? 'an unknown version'}, installed is ${version}`, RESTART);
+            `listener (pid ${listener.pid}) runs ${listener.version ?? 'an unknown version'}, installed is ${version}`, restart);
     }
     return pass('listener', `listener running (pid ${listener.pid}, v${listener.version})`);
 };
@@ -134,15 +142,12 @@ const serviceCheck = (rows: ServiceHealthRow[]): HealthCheck[] => {
     if (rows.length === 0) return [];
     const broken = rows.filter((row) => row.state !== 'pass');
     if (broken.length === 0) return [pass('service', 'login-time service installed')];
-    const failed = broken.some((row) => row.state === 'fail');
-    // Registered but down is a restart; anything else the install writes again.
-    const down = !failed && broken.every((row) => row.label.includes('not running'));
-    return [bad('service', failed ? 'fail' : 'warn', 'service-unhealthy',
-        broken.map((row) => row.label).join('; '), down ? RESTART : 'hwip listener --install-service')];
+    return [bad('service', broken.some((row) => row.state === 'fail') ? 'fail' : 'warn', 'service-unhealthy',
+        broken.map((row) => row.label).join('; '), REGISTER)];
 };
 
 /** The server's view: it answers, takes the key, and lists this computer online under its own key. */
-const serverChecks = async (deps: StatusDeps, listening: boolean): Promise<HealthCheck[]> => {
+const serverChecks = async (deps: StatusDeps, listening: boolean, restart: string): Promise<HealthCheck[]> => {
     const refused = deps.apiProblem();
     if (refused) {
         return [bad('server', 'fail', 'api-url-invalid', refused, 'fix "baseUrl" in ~/.hwip/config.json or HWIP_BASE_URL')];
@@ -160,27 +165,27 @@ const serverChecks = async (deps: StatusDeps, listening: boolean): Promise<Healt
     const checks = [pass('server', 'server reachable, API key accepted')];
     const own = devices.find((d) => d.deviceId === deps.deviceId());
     if (!own) {
-        return [...checks, bad('device', 'warn', 'device-unregistered', 'this computer is not in the account\'s device list', RESTART)];
+        return [...checks, bad('device', 'warn', 'device-unregistered', 'this computer is not in the account\'s device list', restart)];
     }
     const seen = own.lastSeenAt ? ` (last seen ${own.lastSeenAt})` : '';
     // A listener that is down is already reported; offline then says nothing new.
     checks.push(listening && own.isOnline === false
-        ? bad('device', 'fail', 'listener-offline', `the listener runs, but the server has this computer offline${seen}`, RESTART)
+        ? bad('device', 'fail', 'listener-offline', `the listener runs, but the server has this computer offline${seen}`, restart)
         : pass('device', `this computer is ${own.isOnline ? 'online' : 'offline'} for the server${seen}`));
     let local: string | null;
     try {
         local = deps.localPublicKey();
     } catch (err) {
         return [...checks, bad('device-key', 'fail', 'key-unreadable', err instanceof Error ? err.message : String(err),
-            `move ~/.hwip/device-keys.json aside, then: ${RESTART}`)];
+            `move ~/.hwip/device-keys.json aside, then: ${restart}`)];
     }
     if (!own.publicKey) {
-        checks.push(bad('device-key', 'warn', 'device-unregistered', 'the server holds no key for this computer', RESTART));
+        checks.push(bad('device-key', 'warn', 'device-unregistered', 'the server holds no key for this computer', restart));
     } else if (local !== own.publicKey) {
         checks.push(bad('device-key', 'fail', 'key-mismatch',
             local ? 'the server holds another key for this computer — messages sealed for it cannot be read here'
                 : 'the server holds a key for this computer, but there is none here',
-            `${RESTART} (if the key stays: hwip login, then restart again)`));
+            `${restart} (if the key stays: hwip login, then restart again)`));
     } else {
         checks.push(pass('device-key', 'device key matches the server'));
     }
@@ -220,10 +225,13 @@ export const collectStatus = async (deps: StatusDeps): Promise<HealthCheck[]> =>
     const loggedIn = !!deps.apiKey();
     checks.push(loggedIn ? pass('login', 'API key set') : bad('login', 'fail', 'not-logged-in', 'no API key', 'hwip login'));
     const listener = deps.listener();
-    checks.push(listenerCheck(listener, deps.version), ...serviceCheck(deps.serviceRows()));
+    const rows = deps.serviceRows();
+    const restart = deps.serviceElsewhere() ? REGISTER : RESTART;
+    // With a service installed and nothing running, launchd may have it unloaded: only registering starts that.
+    checks.push(listenerCheck(listener, deps.version, restart, rows.length ? REGISTER : restart), ...serviceCheck(rows));
     // The two network waits run side by side.
     const [server, latest] = await Promise.all([
-        loggedIn ? serverChecks(deps, listener !== null) : [],
+        loggedIn ? serverChecks(deps, listener !== null, restart) : [],
         deps.latestVersion(),
     ]);
     checks.push(...server, ...pluginCheck(deps.plugin(), deps.version), ...installCheck(deps.installs()), releaseCheck(latest, deps.version));

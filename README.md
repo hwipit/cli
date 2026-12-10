@@ -1887,7 +1887,9 @@ Push bodies and long-body attachments are encrypted with
 AES-256-GCM. This host holds its own ECDH P-256 keypair in
 `~/.hwip/device-keys.json` — generated on first use, and the private
 half never leaves the machine; the backend stores public keys only and
-rejects a private-key upload. Each push is encrypted once, and its AES
+rejects a private-key upload. The `listener.presence` frame that registers the
+key also reports this build's version (`cliVersion`), which the apps compare
+to offer an update. Each push is encrypted once, and its AES
 key is wrapped separately for every device the account lists with a key
 (`GET /devices`), using ECDH against that device's public key. The title and
 URL move inside the ciphertext with the body. Every listed device is pinned in

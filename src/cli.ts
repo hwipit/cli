@@ -742,6 +742,10 @@ const main = async (): Promise<number> => {
       return (await import('./uninstall.js')).handleUninstall(args);
     case 'verify':
       return (await import('./verify.js')).handleVerify(args);
+    case 'update':
+      return (await import('./update.js')).handleUpdate(args);
+    case 'status':
+      return (await import('./status.js')).handleStatus(args);
     case 'check-update':
       return (await import('./check-update.js')).handleCheckUpdate(args);
     case 'notify':

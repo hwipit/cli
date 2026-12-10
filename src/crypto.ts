@@ -288,6 +288,22 @@ const loadStoredDeviceKeys = (): ExportedKeyPair | null => {
 };
 
 /**
+ * The public key on disk, or null when there is no key file — never creates or imports a pair (`hwip status` only
+ * looks). A file that is there but unreadable or half a pair throws: that is another fault than having none.
+ */
+export const readStoredDevicePublicKey = (): string | null => {
+  let stored: Partial<ExportedKeyPair>;
+  try {
+    stored = JSON.parse(readFileSync(DEVICE_KEYS_PATH, 'utf-8')) as Partial<ExportedKeyPair>;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new Error(`${DEVICE_KEYS_PATH} cannot be read (${(err as NodeJS.ErrnoException).code ?? 'not JSON'})`);
+  }
+  if (!stored?.publicKey || !stored.privateKey) throw new Error(`${DEVICE_KEYS_PATH} holds no key pair`);
+  return stored.publicKey;
+};
+
+/**
  * Create the keypair file, exclusively. The MCP server creates the same file
  * (one Machine Device keypair per host, ADR-0007), and two processes each
  * writing their own pair would leave one of them holding a key that is not on

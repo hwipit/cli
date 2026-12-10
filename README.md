@@ -56,7 +56,7 @@ needs `hwip` on your `PATH`, and the agent hooks this installs are
 on *every* notification. For notifications only, with no phone control,
 `npx @hwip/cli install` is a lighter alternative that skips the global
 binary — and with it `hwip cc`, which is also where the update notice
-(`npm i -g @hwip/cli`) appears.
+(`hwip update`) appears.
 
 Once installed, the hooks fire in **every** session of each configured
 agent — `hwip cc` is the phone-control bridge, not the notification
@@ -1396,6 +1396,8 @@ hwip notify --title "Hello" --json
 | `uninstall` | Remove Hwip from all detected agents and stop the listener (`--dry-run`, `--purge`). Asks first when stdin is a terminal — answering no exits 1; `--yes` skips the question |
 | `verify` | Check installation health across detected agents (`--ping` for a live API call, with the key and API base every command resolves: `--key`, `--base-url`, then env, then config; `--json` prints the checks as one JSON object). Reports whether tmux is on PATH and whether the listener is running — both warnings, since notifications alone need neither. A settings file it cannot parse is a `!` line, not "not registered". Shows the last failed push, if any (see *Last push failure*). Also reports the resolved WebSocket URL **and where it came from** — `--ws-url`, config, the deprecated `HWIP_WS_URL`, or the built-in default — warns when the socket and the API base are on different stages, and warns when the running listener is on a different URL than the one that resolves now (it reads the config once, at startup) |
 | `check-update` | Check whether a newer Hwip version is on npm |
+| `update` | Update the install this command runs from — `npm install -g --prefix <its prefix>` for an npm global, `brew upgrade hwip` for a Homebrew formula — then restart the listener if one runs or its login-time service is installed (a service that starts another build — another install, an old Cellar version — is registered again with `--install-service`) (not under `sudo`: a listener started there would run as root). Other installs on PATH are listed with their command, not changed; a checkout, npx, pnpm or yarn install gets the manual command and exit 1. `--dry-run` prints the command |
+| `status` | Is this computer reachable from the phone? One line per check, each problem with the command that fixes it (`--json` for scripts; exit 1 when something is broken). Read-only — see *Health codes*. `verify` stays the checklist of what `install` set up in each agent |
 | `notify` | Send a push notification |
 | `ask` | Ask the phone a question and wait for the answer — for hooks, which cannot call the MCP `hwip_ask` tool. `--title` (required), `--body`, `--actions id:Label,…`, `--timeout <s>` (default 60), `--accepts-exit` for an agent's own ask (the phone may "send and exit" and attach files, and the answer settles REMOTE like `hwip_ask`; attached files are saved sealed-and-opened to `~/.hwip/attachments/<eventId>/`, their paths follow the text in `value` and are listed in `files`, and `missingFiles` names any not saved). Key and API base resolve like every command. Prints one JSON line — `{"answered":true,"actionId":…}` or `{"value":…}`, else `{"answered":false,"reason":"cancelled"\|"timeout"\|"error"}`; `"resumed":true` is added when the outcome is of a question an earlier run of the same command put up (see "A question cut short"). Exit 0 answered, 1 not. The question and the answer travel sealed, always (see Encryption); an answer that cannot be verified is an error, never an approval. With no app signed in to the account it prints `no app is signed in to this account` and exits 1 |
 | `watch-pr [number\|url\|branch]` | Watch a pull request with the `gh` CLI and put its failures and comments in the phone's question inbox — see *Watch a pull request* |
@@ -1417,6 +1419,31 @@ hwip notify --title "Hello" --json
 | `sh` | Open (or reattach) `hwip-<project>-sh`, a login shell the phone may type into — the one shell pane the listener does not refuse. `--label <x>` / `--detach` as for the agents; inside tmux it never attaches and prints a `switch-client` hint. Refuses a session of that name it did not open. Input must be addressed to this machine, is audited, and agents (`agent send`, `hwip_agent_send`) skip it — see [Defense](#defense) |
 | `mcp` | Run the MCP server on stdio, in this process. What agent MCP configs launch — `hwip install` registers it and you never type it. Replaces the old `npx -y @hwip/mcp-server` registration, which left an `npm exec` launcher resident alongside the server for the life of the session. `@hwip/mcp-server` ships as a dependency now, so it updates with the CLI rather than being re-fetched by `npx` on every launch — `hwip check-update` reports the version you actually have |
 | `listener` | (Usually unnecessary — `hwip cc` autospawns it.) Resident daemon: subscribes via WebSocket, reports tmux session inventory every 5 s, injects `agent.command` pushes into the matching session. Run in the foreground for SDK development; otherwise let `hwip cc` manage it |
+
+### Health codes
+
+`hwip status --json` prints `{"version", "healthy", "checks": [{"id", "state", "code", "detail", "fix"}]}`; `state` is
+`pass`, `warn` or `fail`, and `code` / `fix` are set on every check that did not pass.
+
+| Code | State | Meaning |
+|------|-------|---------|
+| `not-logged-in` | fail | no API key — `hwip login` |
+| `config-ignored` | fail | `~/.hwip/config.json` cannot be used |
+| `api-key-rejected` | fail | the server refused the key |
+| `api-url-invalid` | fail | the API base URL is unusable, or the key in `config.json` does not belong to it |
+| `server-unreachable` | fail | no usable answer from the API |
+| `listener-down` | fail | no listener process, so the phone cannot reach sessions |
+| `listener-stale` | warn | the listener runs another version than the installed one |
+| `listener-offline` | fail | the listener runs but the server has this computer offline |
+| `service-unhealthy` | warn / fail | the installed login-time service is broken |
+| `device-unregistered` | warn | the account's device list has no entry, or no key, for this computer |
+| `key-unreadable` | fail | `~/.hwip/device-keys.json` is there but unreadable or holds no key pair |
+| `key-mismatch` | fail | the server holds another key for this computer than the one on disk |
+| `plugin-missing` | warn | Claude Code is here without the hwip plugin |
+| `plugin-pin-stale` | warn | the plugin's npx fallback pins an older CLI than the installed one |
+| `multiple-installs` | warn | several `hwip` installs on PATH |
+| `registry-unreachable` | warn | npm could not be asked for the newest version |
+| `update-available` | warn | a newer release is out — `hwip update` |
 
 ### Watch a pull request
 

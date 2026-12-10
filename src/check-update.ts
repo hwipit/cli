@@ -15,7 +15,7 @@ const PACKAGES = ['@hwip/cli', '@hwip/mcp-server'] as const;
  * install` only re-ran setup from a fresh download and left it as it was —
  * and the daemon keeps the old build until it restarts.
  */
-export const UPDATE_HINT = 'npm i -g @hwip/cli — the next `hwip cc` restarts the listener on it (or run: hwip listener --restart)';
+export const UPDATE_HINT = 'hwip update (npm or Homebrew install; it restarts the listener too)';
 
 /** Fetch the `latest` dist-tag version for a package from the npm registry. */
 export const fetchLatest = async (pkg: string, timeoutMs = 10_000): Promise<string | null> => {

@@ -181,6 +181,7 @@ export const COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
   uninstall: ['dry-run', 'purge', 'yes'],
   verify: ['ping', 'ws-url'],
   status: [],
+  update: ['dry-run'],
   'check-update': [],
   notify: [
     'title', 'body', 'url', 'type', 'priority', 'device', 'session',

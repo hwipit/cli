@@ -29,7 +29,12 @@
  * lists `session-start-v1`. In one frame
  * with the key, because a server from before `capabilities` answers a frame
  * that carries nothing else it knows with an error.
+ *
+ * `cliVersion` names this build, so the apps can ask for an update. It rides
+ * the key frame: the server drops the stored version when a frame with a key
+ * has none, which is how a rollback to an older build is forgotten.
  */
+import { VERSION } from './config.js';
 import { FILE_CHUNK_CAPABILITY } from './file-crypto.js';
 import { LAN_LARGE_CAPABILITY } from './lan-receiver.js';
 import { SCHEDULE_SESSION_CAPABILITY } from './schedule.js';
@@ -69,7 +74,7 @@ export const createDeviceKeyRegistration = (deps: DeviceKeyRegistrationDeps): De
     const register = async (): Promise<boolean> => {
         try {
             const publicKey = await deps.publicKey();
-            const sent = deps.send({ type: LISTENER_PRESENCE, data: { publicKey, capabilities: [FILE_CHUNK_CAPABILITY, LAN_LARGE_CAPABILITY, SCHEDULE_SESSION_CAPABILITY, SESSION_START_CAPABILITY, SESSION_SHELL_CAPABILITY] } });
+            const sent = deps.send({ type: LISTENER_PRESENCE, data: { publicKey, cliVersion: VERSION, capabilities: [FILE_CHUNK_CAPABILITY, LAN_LARGE_CAPABILITY, SCHEDULE_SESSION_CAPABILITY, SESSION_START_CAPABILITY, SESSION_SHELL_CAPABILITY] } });
             if (!sent) deps.log('device key: not registered — no connection right now, retried at the next open');
             return sent;
         } catch (err) {

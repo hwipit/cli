@@ -75,7 +75,7 @@ export interface WatchState {
 export interface WatchDeps {
     view: (selector: string | undefined) => Promise<PrView>;
     /** The `gh` account's login: its own remarks are not news, and the agent's replies would come back as questions. */
-    login: () => Promise<string>;
+    login: (prUrl: string) => Promise<string>;
     ask: (question: Question) => Promise<AskOutcome>;
     notify: (note: { title: string; body: string; url: string }) => Promise<void>;
     /** Types into the agent session; null when there is none to type into. */
@@ -247,25 +247,28 @@ const FIX_ACTIONS: AskAction[] = [{ id: 'fix', label: 'Send to agent to fix' }, 
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** One event, from the question to what its answer asks for. Left out of the state when the question could not go up. */
-const deliver = async (event: Event, url: string, state: WatchState, deps: WatchDeps): Promise<void> => {
+/**
+ * One event, from the question to what its answer asks for. False when the question failed: it is left
+ * out of the state, to be asked again.
+ */
+const deliver = async (event: Event, url: string, state: WatchState, deps: WatchDeps): Promise<boolean> => {
     const { title, body } = event;
     if (!deps.send) {
         await deps.notify({ title, body, url });
         state.add(event.keys);
-        return;
+        return true;
     }
     const outcome = await deps.ask({ title, body, actions: FIX_ACTIONS });
     if (!outcome.answered && outcome.reason === 'error') {
         deps.err(`${title}: ${outcome.error ?? 'the question could not be asked'}`);
-        return;
+        return false;
     }
     state.add(event.keys);
     if (!outcome.answered) {
         deps.err(`${title}: not answered (${outcome.reason}${outcome.error ? `, ${outcome.error}` : ''}), and not asked again`);
-        return;
+        return true;
     }
-    if (('actionId' in outcome && outcome.actionId !== 'fix')) return;
+    if ('actionId' in outcome && outcome.actionId !== 'fix') return true;
     const typed = 'value' in outcome ? ` From the user: ${outcome.value}` : '';
     try {
         await deps.send(event.message + typed);
@@ -274,7 +277,14 @@ const deliver = async (event: Event, url: string, state: WatchState, deps: Watch
         deps.err(`${title}: ${errorText(err)}`);
         await deps.notify({ title: 'hwip watch-pr could not reach the agent', body: `${title}\n${errorText(err)}`, url });
     }
+    return true;
 };
+
+/**
+ * Tries at one question in a run. A failed ask may still have put a card on the phone (its answer
+ * unread), so trying every poll would pile them up and spend the quota.
+ */
+const ASK_ATTEMPTS = 3;
 
 /** Polls failing in a row before the phone hears that the watch has gone blind. */
 const FAILURES_BEFORE_NOTICE = 5;
@@ -290,6 +300,7 @@ export const runWatchPr = async (options: WatchOptions, deps: WatchDeps): Promis
     let selector = options.selector;
     let state: WatchState | undefined;
     const waiting = new Set<string>();
+    const attempts = new Map<string, number>();
     let me = '';
     let url = '';
     let failures = 0;
@@ -298,7 +309,7 @@ export const runWatchPr = async (options: WatchOptions, deps: WatchDeps): Promis
             const view = await deps.view(selector);
             if (!state) {
                 // Before the state is taken: a watch that cannot tell its own remarks does not start.
-                me = await deps.login();
+                me = await deps.login(view.url);
                 state = deps.state(view.url);
                 url = view.url;
                 // From here on the same pull request, whatever branch is checked out later.
@@ -334,15 +345,32 @@ export const runWatchPr = async (options: WatchOptions, deps: WatchDeps): Promis
             if (remarks.length > 0) events.push(remarksEvent(view, remarks));
             for (const event of events) {
                 const held = state;
+                const release = (): void => event.keys.forEach((key) => waiting.delete(key));
                 event.keys.forEach((key) => waiting.add(key));
-                void deliver(event, view.url, held, deps)
-                    .catch((err: unknown) => deps.err(`${event.title}: ${errorText(err)}`))
-                    .finally(() => event.keys.forEach((key) => waiting.delete(key)));
+                void deliver(event, view.url, held, deps).then(
+                    (done) => {
+                        const id = event.keys.join();
+                        const tries = (attempts.get(id) ?? 0) + 1;
+                        attempts.set(id, tries);
+                        // Given up for this run only: its keys stay held, and the next run asks again.
+                        if (done || tries < ASK_ATTEMPTS) release();
+                        else deps.err(`${event.title}: not asked again until the watch is restarted`);
+                    },
+                    (err: unknown) => {
+                        deps.err(`${event.title}: ${errorText(err)}`);
+                        release();
+                    },
+                );
             }
             const ready = `ready:${view.headRefOid}`;
             if (isReady(view) && !seen.has(ready)) {
-                await deps.notify({ title: `PR #${view.number} is ready to merge`, body: oneLine(view.title, 200), url: view.url });
-                state.add([ready]);
+                // Its own catch: a notice that cannot go out is not a pull request that cannot be read.
+                try {
+                    await deps.notify({ title: `PR #${view.number} is ready to merge`, body: oneLine(view.title, 200), url: view.url });
+                    state.add([ready]);
+                } catch (err) {
+                    deps.err(`PR #${view.number} is ready to merge: the notification could not be sent (${errorText(err)})`);
+                }
             }
             failures = 0;
         } catch (err) {
@@ -485,8 +513,9 @@ export const handleWatchPr = async (args: Record<string, string | boolean>): Pro
                 { apiKey, baseUrl, hookId, ...question, timeoutSeconds, ...session },
                 liveDeps({ apiKey, baseUrl, deadline: Date.now() + timeoutSeconds * 1000 }),
             ),
-            login: async () => {
-                const login = (await runGh(['api', 'user', '--jq', '.login'])).trim();
+            login: async (prUrl) => {
+                // The pull request's host: `gh api` otherwise asks github.com, whoever is signed in there.
+                const login = (await runGh(['api', 'user', '--hostname', new URL(prUrl).hostname, '--jq', '.login'])).trim();
                 if (!login) throw new Error('gh did not say which account it is signed in to');
                 return login;
             },

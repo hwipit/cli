@@ -199,6 +199,29 @@ describe('watch-pr', () => {
         expect([...h.seen]).toEqual(['baseline', 'end:MERGED']);
     });
 
+    it('state: a question that keeps failing is tried three times in one run', async () => {
+        const h = harness(Array<PrView>(8).fill(failed), { answered: false, reason: 'error', error: 'quota' });
+
+        await watch(h);
+
+        expect(h.asked).toHaveLength(3);
+        expect([...h.seen]).toEqual(['baseline', 'end:MERGED']);
+    });
+
+    it('ready: a notice that cannot go out is not reported as a pull request that cannot be read', async () => {
+        const clean: PrView = { ...failed, statusCheckRollup: [], mergeStateStatus: 'CLEAN' };
+        const h = harness(Array<PrView>(8).fill(clean));
+        const titles: string[] = [];
+        h.deps.notify = async (note) => {
+            titles.push(note.title);
+            throw new Error('no app signed in');
+        };
+
+        await watch(h);
+
+        expect(titles.filter((t) => t.includes('cannot read'))).toEqual([]);
+    });
+
     it('state: polling goes on while a question waits, and a new head is asked about', async () => {
         const h = harness([failed, { ...failed, headRefOid: 'f'.repeat(40) }], () => new Promise<AskOutcome>(() => {}));
 

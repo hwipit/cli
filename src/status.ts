@@ -1,14 +1,21 @@
 // `hwip status`: is this computer reachable from the phone, and if not, what
 // to run. Read-only — no key pair, file or server row is created or changed.
 
+import { readFileSync } from 'fs';
+import { homedir } from 'os';
+import { join } from 'path';
+import { detectAgents } from './agents.js';
 import { flagOn } from './args.js';
+import { fetchLatest, isNewer } from './check-update.js';
 import { configIgnoredBecause, keyIsFromFile, loadConfig, resolveBaseUrl, resolvedEnv, VERSION } from './config.js';
 import { readStoredDevicePublicKey } from './crypto.js';
 import { HwipHook } from './hwip-hook.js';
+import { findInstalls, type Install } from './installs.js';
 import { listenerDeviceId } from './listener-device-id.js';
 import { isListenerPid, runningListenerPid, runningListenerVersion } from './listener-process.js';
 import { serviceHealthChecks, serviceStatus, type ServiceHealthRow } from './listener-service.js';
 import { redactSecrets } from './redact.js';
+import { claudeHasHwip } from './verify.js';
 
 export interface HealthCheck {
     id: string;
@@ -40,7 +47,32 @@ export interface StatusDeps {
     localPublicKey: () => string | null;
     listener: () => { pid: number; version: string | null } | null;
     serviceRows: () => ServiceHealthRow[];
+    installs: () => Install[];
+    latestVersion: () => Promise<string | null>;
+    /** The Claude Code plugin, or null without Claude Code. `pin`: the CLI version its npx fallback runs. */
+    plugin: () => { installed: boolean; pin?: string } | null;
 }
+
+/** Exported for tests. */
+export const claudePlugin = (
+    home: string = homedir(),
+    hasClaude: boolean = detectAgents().some((a) => a.id === 'claude' && a.detected),
+): ReturnType<StatusDeps['plugin']> => {
+    if (!hasClaude) return null;
+    if (!claudeHasHwip(home)) return { installed: false };
+    try {
+        const { plugins } = JSON.parse(readFileSync(join(home, '.claude', 'plugins', 'installed_plugins.json'), 'utf-8')) as
+            { plugins?: Record<string, { installPath?: string } | { installPath?: string }[]> };
+        const entry = [plugins?.['hwip@hwip']].flat()[0];
+        // No path is no plugin file: joining '' would read from whatever directory this runs in.
+        if (!entry?.installPath) return { installed: true };
+        const launcher = readFileSync(join(entry.installPath, 'scripts', 'hwip-mcp.sh'), 'utf-8');
+        return { installed: true, pin: /^HWIP_CLI_VERSION=([\w.-]+)/m.exec(launcher)?.[1] };
+    } catch {
+        // A bare MCP registration, or a plugin that pins nothing: installed, with no pin to judge.
+        return { installed: true };
+    }
+};
 
 const SERVER_TIMEOUT_MS = 8_000;
 const RESTART = 'hwip listener --restart';
@@ -79,6 +111,9 @@ export const statusDeps = (args: Record<string, string | boolean> = {}): StatusD
             // No login-time service is a choice, not a fault.
             return service.installed ? serviceHealthChecks(service) : [];
         },
+        installs: () => findInstalls(),
+        latestVersion: () => fetchLatest('@hwip/cli', SERVER_TIMEOUT_MS),
+        plugin: () => claudePlugin(),
     };
 };
 
@@ -152,6 +187,32 @@ const serverChecks = async (deps: StatusDeps, listening: boolean): Promise<Healt
     return checks;
 };
 
+const installCheck = (installs: Install[]): HealthCheck[] => {
+    if (installs.length < 2) return [];
+    const list = installs.map((i) => `${i.bin} (v${i.version ?? '?'}${i.current ? ', running' : ''})`).join(', ');
+    const remove = installs.filter((i) => !i.current).map((i) => (i.prefix
+        ? `npm uninstall -g --prefix ${i.prefix} @hwip/cli`
+        : i.kind === 'brew' ? 'brew uninstall hwip' : `remove ${i.bin}`));
+    return [bad('installs', 'warn', 'multiple-installs', `several hwip installs: ${list}`, `keep one; for the others: ${remove.join(' ; ')}`)];
+};
+
+const releaseCheck = (latest: string | null, version: string): HealthCheck => {
+    if (!latest) return bad('release', 'warn', 'registry-unreachable', 'could not ask npm for the newest version', 'check the network, then: hwip check-update');
+    return isNewer(latest, version)
+        ? bad('release', 'warn', 'update-available', `v${latest} is out, installed is v${version}`, 'hwip update')
+        : pass('release', `v${version} is the newest release`);
+};
+
+const pluginCheck = (plugin: ReturnType<StatusDeps['plugin']>, version: string): HealthCheck[] => {
+    if (!plugin) return [];
+    if (!plugin.installed) return [bad('plugin', 'warn', 'plugin-missing', 'Claude Code has no hwip plugin', 'hwip install --only claude')];
+    if (plugin.pin && isNewer(version, plugin.pin)) {
+        return [bad('plugin', 'warn', 'plugin-pin-stale', `the Claude Code plugin pins v${plugin.pin}, installed is v${version}`,
+            'claude plugin marketplace update hwip && claude plugin update hwip@hwip')];
+    }
+    return [pass('plugin', 'Claude Code plugin installed')];
+};
+
 export const collectStatus = async (deps: StatusDeps): Promise<HealthCheck[]> => {
     const checks: HealthCheck[] = [];
     const ignored = deps.configProblem();
@@ -160,7 +221,12 @@ export const collectStatus = async (deps: StatusDeps): Promise<HealthCheck[]> =>
     checks.push(loggedIn ? pass('login', 'API key set') : bad('login', 'fail', 'not-logged-in', 'no API key', 'hwip login'));
     const listener = deps.listener();
     checks.push(listenerCheck(listener, deps.version), ...serviceCheck(deps.serviceRows()));
-    if (loggedIn) checks.push(...await serverChecks(deps, listener !== null));
+    // The two network waits run side by side.
+    const [server, latest] = await Promise.all([
+        loggedIn ? serverChecks(deps, listener !== null) : [],
+        deps.latestVersion(),
+    ]);
+    checks.push(...server, ...pluginCheck(deps.plugin(), deps.version), ...installCheck(deps.installs()), releaseCheck(latest, deps.version));
     return checks;
 };
 

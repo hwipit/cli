@@ -18,7 +18,7 @@ const PACKAGES = ['@hwip/cli', '@hwip/mcp-server'] as const;
 export const UPDATE_HINT = 'npm i -g @hwip/cli — the next `hwip cc` restarts the listener on it (or run: hwip listener --restart)';
 
 /** Fetch the `latest` dist-tag version for a package from the npm registry. */
-const fetchLatest = async (pkg: string, timeoutMs = 10_000): Promise<string | null> => {
+export const fetchLatest = async (pkg: string, timeoutMs = 10_000): Promise<string | null> => {
     try {
         const res = await fetch(`https://registry.npmjs.org/${pkg}/latest`, {
             headers: { Accept: 'application/json' },

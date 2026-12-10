@@ -18,11 +18,45 @@ const deps = (over: Partial<StatusDeps> = {}): StatusDeps => ({
     localPublicKey: () => KEY_A,
     listener: () => ({ pid: 42, version: VERSION }),
     serviceRows: () => [],
+    installs: () => [{ bin: '/p/bin/hwip', real: '/p/lib/cli.js', kind: 'npm', prefix: '/p', version: VERSION, current: true }],
+    latestVersion: async () => VERSION,
+    plugin: () => ({ installed: true, pin: VERSION }),
     ...over,
 });
 
 const codes = async (over: Partial<StatusDeps> = {}) =>
     (await collectStatus(deps(over))).filter((c) => c.state !== 'pass').map((c: HealthCheck) => c.code);
+
+describe('the Claude Code plugin', () => {
+    it('reads the pin from the installed plugin, and judges none without a plugin file', async () => {
+        const { claudePlugin } = await import('./status.js');
+        const home = mkdtempSync(join(tmpdir(), 'hwip-plugin-'));
+        try {
+            const root = join(home, 'cache');
+            mkdirSync(join(home, '.claude', 'plugins'), { recursive: true });
+            mkdirSync(join(root, 'scripts'), { recursive: true });
+            const installed = (plugins: object) =>
+                writeFileSync(join(home, '.claude', 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins }));
+            writeFileSync(join(root, 'scripts', 'hwip-mcp.sh'), '#!/bin/sh\nHWIP_CLI_VERSION=0.1.32\n');
+            expect(claudePlugin(home, false)).toBeNull();
+            expect(claudePlugin(home, true)).toEqual({ installed: false });
+            installed({ 'hwip@hwip': [{ installPath: root }] });
+            expect(claudePlugin(home, true)).toEqual({ installed: true, pin: '0.1.32' });
+            installed({});
+            writeFileSync(join(home, '.claude.json'), JSON.stringify({ mcpServers: { hwip: {} } }));
+            // A launcher under the current directory is not this computer's plugin.
+            const cwd = process.cwd();
+            process.chdir(root);
+            try {
+                expect(claudePlugin(home, true)).toEqual({ installed: true });
+            } finally {
+                process.chdir(cwd);
+            }
+        } finally {
+            rmSync(home, { recursive: true, force: true });
+        }
+    });
+});
 
 describe('hwip status checks', () => {
     afterEach(() => vi.restoreAllMocks());
@@ -61,6 +95,18 @@ describe('hwip status checks', () => {
     it('tells a damaged key file from a missing one', async () => {
         expect(await codes({ localPublicKey: () => { throw new Error('device-keys.json cannot be read'); } }))
             .toEqual(['key-unreadable']);
+    });
+
+    it('reports a second install, a newer release and a plugin that is missing or behind', async () => {
+        const one = deps().installs()[0];
+        expect(await codes({ installs: () => [one, { ...one, bin: '/b/bin/hwip', prefix: '/b', current: false }] }))
+            .toEqual(['multiple-installs']);
+        expect(await codes({ latestVersion: async () => '1.3.0' })).toEqual(['update-available']);
+        expect(await codes({ latestVersion: async () => null })).toEqual(['registry-unreachable']);
+        expect(await codes({ plugin: () => ({ installed: false }) })).toEqual(['plugin-missing']);
+        expect(await codes({ plugin: () => ({ installed: true, pin: '1.1.0' }) })).toEqual(['plugin-pin-stale']);
+        expect(await codes({ plugin: () => ({ installed: true }) })).toEqual([]);
+        expect(await codes({ plugin: () => null })).toEqual([]);
     });
 
     it('carries a code and a fix on every check that did not pass', async () => {
@@ -124,7 +170,7 @@ describe('hwip status checks', () => {
         }) as typeof fetch;
         await live(answer, async (home, mod) => {
             await mod.collectStatus(mod.statusDeps());
-            expect(methods).toEqual(['GET']);
+            expect(methods).toEqual(['GET', 'GET']); // the registry and /devices
             expect(existsSync(join(home, '.hwip'))).toBe(false);
         });
     });
@@ -135,7 +181,7 @@ describe('hwip status checks', () => {
         })) as typeof fetch;
         await live(hang, async (_home, mod) => {
             vi.useFakeTimers();
-            const checks = mod.collectStatus({ ...mod.statusDeps(), listener: () => null, serviceRows: () => [] });
+            const checks = mod.collectStatus({ ...mod.statusDeps(), listener: () => null, serviceRows: () => [], latestVersion: async () => null });
             await vi.advanceTimersByTimeAsync(8_000);
             expect((await checks).find((c) => c.id === 'server')?.code).toBe('server-unreachable');
         });

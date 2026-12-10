@@ -1433,6 +1433,11 @@ hwip notify --title "Hello" --json
 | `device-unregistered` | warn | the account's device list has no entry, or no key, for this computer |
 | `key-unreadable` | fail | `~/.hwip/device-keys.json` is there but unreadable or holds no key pair |
 | `key-mismatch` | fail | the server holds another key for this computer than the one on disk |
+| `plugin-missing` | warn | Claude Code is here without the hwip plugin |
+| `plugin-pin-stale` | warn | the plugin's npx fallback pins an older CLI than the installed one |
+| `multiple-installs` | warn | several `hwip` installs on PATH |
+| `registry-unreachable` | warn | npm could not be asked for the newest version |
+| `update-available` | warn | a newer release is out — `hwip update` |
 
 ### Notify Options
 

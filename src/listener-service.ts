@@ -733,6 +733,8 @@ export interface ServiceHealthRow {
     readonly state: 'pass' | 'warn' | 'fail';
     /** The manager does not hold the service, see {@link serviceLoaded}. */
     readonly unloaded?: true;
+    /** The manager holds the unit but it keeps failing: the fix is a restart, not registering it again. */
+    readonly failing?: true;
 }
 
 /** The two live facts a health check can't read off the plist. */
@@ -853,7 +855,7 @@ export const serviceHealthChecks = (
             ? probe.loaded()
                 ? { label: 'systemd is running the unit', state: 'pass' }
                 : probe.failing?.()
-                ? { label: `the unit keeps failing — fix the cause (log: ${LISTENER_LOG_FILE}), then: hwip listener --restart`, state: 'warn' }
+                ? { label: `the unit keeps failing — fix the cause (log: ${LISTENER_LOG_FILE}), then: hwip listener --restart`, state: 'warn', failing: true }
                 : { label: 'registered but systemd is not running it — start it: hwip listener --install-service', state: 'warn', unloaded: true }
             : probe.loaded()
                 ? { label: 'launchd is running the job', state: 'pass' }

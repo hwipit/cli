@@ -148,6 +148,10 @@ describe('hwip status checks', () => {
         // A listener started by hand beside an unloaded service.
         expect(await fix({ serviceRows: rows, listener: stale }, 'listener')).toBe('hwip listener --install-service');
         expect(await fix({ serviceRows: rows, listener: () => null }, 'listener')).toBe('hwip listener --install-service');
+        // A failing unit is held: restarting it is enough.
+        const failing = () => [{ label: 'the unit keeps failing', state: 'warn' as const, failing: true as const }];
+        expect(await fix({ serviceRows: failing }, 'service')).toBe('hwip listener --restart');
+        expect(await fix({ serviceRows: failing, listener: () => null }, 'listener')).toBe('hwip listener --restart');
         expect(await fix({ listener: () => null }, 'listener')).toBe('hwip listener --restart');
         expect(await fix({ listener: stale }, 'listener')).toBe('hwip listener --restart');
         expect(await fix({ listener: stale, serviceElsewhere: () => true }, 'listener')).toBe('hwip listener --install-service');

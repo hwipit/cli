@@ -322,7 +322,7 @@ export const handleVerify = async (args: Record<string, string | boolean>): Prom
     const pidOnRecord = runningListenerPid();
     const listenerPid = pidOnRecord !== null && isListenerPid(pidOnRecord) ? pidOnRecord : null;
     const serviceRows = serviceHealthChecks(serviceStatus());
-    // A service the manager does not hold can only be loaded again: `hwip cc` and `--restart` cannot kickstart it.
+    // For a service the manager does not hold the advice is to register it again: launchd cannot kickstart it.
     const unloaded = serviceRows.some((row) => row.unloaded);
     const startAdvice = unloaded ? 'load and start the service: hwip listener --install-service' : '`hwip cc` starts it';
     record(listenerPid !== null

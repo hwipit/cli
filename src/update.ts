@@ -117,7 +117,7 @@ export const runUpdate = async (args: Record<string, string | boolean>, deps: Up
     const restarted = deps.run(restarter, restartArgs) === 0
         || (!!service && action === '--restart' && deps.run(restarter, [...restartArgs.slice(0, -1), '--install-service']) === 0);
     if (!restarted) {
-        console.error(`hwip update: updated, but the listener did not restart — run: ${plan.cli.join(' ')} listener ${action}`);
+        console.error(`hwip update: updated, but the listener did not restart — run: ${plan.cli.join(' ')} listener ${service ? '--install-service' : action}`);
         return 1;
     }
     return 0;

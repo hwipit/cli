@@ -89,6 +89,15 @@ describe('hwip update', () => {
         expect(ran.at(-1)).toEqual([process.execPath, npm.real, 'listener', '--install-service']);
     });
 
+    it('says to register the service when neither restart nor registering worked', async () => {
+        const code = await runUpdate({}, deps({
+            service: () => ({ cliPath: npm.real }),
+            run: (c) => (c === '/p/bin/npm' ? 0 : 1),
+        }));
+        expect(code).toBe(1);
+        expect(out.join('\n')).toContain(`run: ${process.execPath} ${npm.real} listener --install-service`);
+    });
+
     it('lists the other installs without touching them', async () => {
         await runUpdate({}, deps({ installs: () => [npm, { ...npm, bin: '/q/bin/hwip', prefix: '/q', current: false }] }));
         expect(ran).toEqual([install, restart]);

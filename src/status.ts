@@ -226,7 +226,9 @@ export const collectStatus = async (deps: StatusDeps): Promise<HealthCheck[]> =>
     checks.push(loggedIn ? pass('login', 'API key set') : bad('login', 'fail', 'not-logged-in', 'no API key', 'hwip login'));
     const listener = deps.listener();
     const rows = deps.serviceRows();
-    const restart = deps.serviceElsewhere() ? REGISTER : RESTART;
+    // A service that is down (a listener started by hand may still run) cannot be kickstarted either.
+    const down = rows.some((row) => row.state !== 'pass' && row.label.includes('not running'));
+    const restart = deps.serviceElsewhere() || down ? REGISTER : RESTART;
     // With a service installed and nothing running, launchd may have it unloaded: only registering starts that.
     checks.push(listenerCheck(listener, deps.version, restart, rows.length ? REGISTER : restart), ...serviceCheck(rows));
     // The two network waits run side by side.

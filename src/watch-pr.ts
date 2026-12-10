@@ -8,7 +8,7 @@
  */
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { linkSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentSessionContext } from './agent-session.js';
 import { AgentTargetError, resolveAgentTarget, type AgentTargetDevice } from './agent-target.js';
@@ -19,7 +19,7 @@ import { commandRefusalMessage, sealedCommand } from './command-seal.js';
 import { keyIsFromFile, loadConfig, resolveBaseUrl, resolvedEnv, resolveHookId } from './config.js';
 import { stateDir } from './gate.js';
 import { HwipHook } from './hwip-hook.js';
-import { mkdirHandedBack } from './private-files.js';
+import { mkdirExclusiveHandedBack, mkdirHandedBack } from './private-files.js';
 import { readTextIfExists, replaceFile } from './replace-file.js';
 
 export interface CheckEntry {
@@ -414,19 +414,25 @@ const holderOf = (text: string): number => {
 
 const isCode = (err: unknown, code: string): boolean => err instanceof Error && 'code' in err && err.code === code;
 
+const sleepSync = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+
+/** A takeover that has run this long was left by a process that died in it. */
+const TAKEOVER_STALE_MS = 10_000;
+
 /**
  * Takes `lock` for `pid`, exactly one caller at a time. The file is created whole under a private name and
  * linked into place, so no one reads it half written and a creation that finds it taken fails. A lock whose
- * process is gone is moved aside by rename — only one caller's rename gets that file — and what was moved is
- * read again: if it is not the stale lock that was seen (a rival took over first), it is put back.
- * Returns the token that proves the lock is still ours.
+ * process is gone is removed only by the holder of the `.takeover` directory (mkdir is exclusive), which looks
+ * at the lock again first: nobody else removes a lock, and nobody can link while the stale one stands, so
+ * the one that removes it is the one that read it. Returns the token that proves the lock is still ours.
  */
 const takeLock = (lock: string, pid: number): string => {
     const token = `${pid}:${randomUUID()}`;
     const mine = `${lock}.${token.replace(':', '-')}`;
+    const takeover = `${lock}.takeover`;
     writeFileSync(mine, token, { mode: 0o600 });
     try {
-        for (let round = 0; round < 8; round += 1) {
+        for (let round = 0; round < 200; round += 1) {
             try {
                 linkSync(mine, lock);
                 return token;
@@ -434,29 +440,35 @@ const takeLock = (lock: string, pid: number): string => {
                 // Anything but a lock already there — no permission, a full disk — is the error to report.
                 if (!isCode(err, 'EEXIST')) throw err;
             }
-            let seenText: string;
+            const holderNow = (): number => {
+                try {
+                    return holderOf(readFileSync(lock, 'utf8'));
+                } catch (err) {
+                    if (isCode(err, 'ENOENT')) return -1;
+                    throw err;
+                }
+            };
+            const alive = (holder: number): boolean => holder > 0 && holder !== pid && processAlive(holder);
+            const holder = holderNow();
+            if (holder === -1) continue;
+            if (alive(holder)) throw new Error(`this pull request is already watched by process ${holder}`);
             try {
-                seenText = readFileSync(lock, 'utf8');
+                mkdirExclusiveHandedBack(takeover);
             } catch (err) {
-                if (isCode(err, 'ENOENT')) continue;
-                throw err;
+                if (!isCode(err, 'EEXIST')) throw err;
+                // Another taker is at it: wait for its outcome, unless it died in the middle.
+                try {
+                    if (Date.now() - statSync(takeover).mtimeMs > TAKEOVER_STALE_MS) rmdirSync(takeover);
+                } catch { /* gone, or removed by someone else */ }
+                sleepSync(10);
+                continue;
             }
-            const holder = holderOf(seenText);
-            if (holder > 0 && holder !== pid && processAlive(holder)) {
-                throw new Error(`this pull request is already watched by process ${holder}`);
-            }
-            const aside = `${mine}.stale`;
             try {
-                renameSync(lock, aside);
-            } catch (err) {
-                if (isCode(err, 'ENOENT')) continue;
-                throw err;
+                const again = holderNow();
+                if (again !== -1 && !alive(again)) rmSync(lock, { force: true });
+            } finally {
+                rmdirSync(takeover);
             }
-            if (readFileSync(aside, 'utf8') !== seenText) {
-                // A rival's fresh lock, taken by mistake: back it, unless yet another lock stands there.
-                try { linkSync(aside, lock); } catch { /* the rival's claim is lost to a third; it checks its token */ }
-            }
-            rmSync(aside, { force: true });
         }
         throw new Error('this pull request\'s lock keeps changing hands');
     } finally {

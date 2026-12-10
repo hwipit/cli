@@ -188,6 +188,8 @@ describe('watch-pr', () => {
         const out = join(dir, 'taker.mjs');
         writeFileSync(entry, `import { fileState } from ${JSON.stringify(new URL('./watch-pr.ts', import.meta.url).pathname)};
 const start = Number(process.argv[3]);
+const wait = start - Date.now() - 20;
+if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
 while (Date.now() < start) { /* barrier: all takers begin together */ }
 try { fileState(process.argv[2], 'https://github.com/acme/app/pull/12'); console.log('won'); setTimeout(() => {}, 1500); }
 catch (err) { console.log('lost ' + (err instanceof Error ? err.message : err)); }

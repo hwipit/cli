@@ -1455,7 +1455,7 @@ that session must be running with the listener on. Nothing on the server or on G
 |---|---|
 | Checks failed (once none is still running), or it conflicts with its base | A question: *Send to agent to fix* / *Ignore* |
 | A review or comment by someone else (not an approval with no text, nor a dismissed review) | A question with who wrote it and the first lines |
-| Ready to merge (clean, not a draft), once per head commit | A notification |
+| Ready to merge (clean, not a draft, checks registered and done), once per head commit | A notification |
 | Merged or closed | A notification, and the command exits 0 |
 
 *Send to agent to fix* types one line into the agent session (`--to`, else the tmux agent session the
@@ -1473,7 +1473,8 @@ into, everything arrives as a notification.
 | `--hook <hook-id>` | Ask through this hook instead of the saved one |
 
 An event is asked about once, also across runs (`~/.local/state/hwip/watch-pr/`). The first run takes
-the comments already there as read. One pull request has one watcher at a time. Each question counts
+the comments already there as read. One pull request has one watcher at a time (a lock file taken atomically; a lock left by a dead process is taken over by one watcher only).
+A pull request is not "ready" before its first check shows up; a head that shows no check for 3 minutes is taken as a repository without checks. Each question counts
 toward the account's quota. Run it in the background with your shell, e.g. `hwip watch-pr &`.
 
 ### Notify Options

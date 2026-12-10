@@ -1,9 +1,11 @@
+import { spawn } from 'node:child_process';
+import { buildSync } from 'esbuild';
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AskOutcome } from './ask.js';
-import { fileState, parsePrView, runGh, runWatchPr, sessionTarget, type PrView, type Question, type WatchDeps } from './watch-pr.js';
+import { NO_CHECKS_GRACE_MS, fileState, parsePrView, runGh, runWatchPr, sessionTarget, type PrView, type Question, type WatchDeps } from './watch-pr.js';
 
 const fixturePath = (name: string): string => new URL(`./fixtures/gh/${name}.json`, import.meta.url).pathname;
 const fixture = (name: string): PrView => parsePrView(readFileSync(fixturePath(name), 'utf8'));
@@ -180,6 +182,31 @@ describe('watch-pr', () => {
         expect([...fileState(dir, failed.url).load()]).toEqual(['ci:abc']);
     });
 
+    it('state: of several watchers racing for a stale lock, exactly one wins', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'hwip-watch-race-'));
+        const entry = join(dir, 'taker.ts');
+        const out = join(dir, 'taker.mjs');
+        writeFileSync(entry, `import { fileState } from ${JSON.stringify(new URL('./watch-pr.ts', import.meta.url).pathname)};
+const start = Number(process.argv[3]);
+while (Date.now() < start) { /* barrier: all takers begin together */ }
+try { fileState(process.argv[2], 'https://github.com/acme/app/pull/12'); console.log('won'); setTimeout(() => {}, 1500); }
+catch (err) { console.log('lost ' + (err instanceof Error ? err.message : err)); }
+`);
+        buildSync({ entryPoints: [entry], outfile: out, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' });
+
+        for (let round = 0; round < 3; round += 1) {
+            writeFileSync(join(dir, 'acme__app__12.json.lock'), '2147483646');
+            const start = Date.now() + 700;
+            const results = await Promise.all(Array.from({ length: 6 }, () => new Promise<string>((resolve) => {
+                const child = spawn(process.execPath, [out, dir, String(start)], { stdio: ['ignore', 'pipe', 'inherit'] });
+                let text = '';
+                child.stdout.on('data', (d: Buffer) => { text += d.toString(); });
+                child.on('close', () => resolve(text.trim()));
+            })));
+            expect(results.filter((r) => r === 'won')).toHaveLength(1);
+        }
+    }, 30_000);
+
     it('state: an answered event is not asked again by the next watch', async () => {
         const seen = new Set<string>();
         await watch(harness([failed], undefined, seen));
@@ -298,6 +325,37 @@ describe('watch-pr', () => {
 
         expect(h.notes.filter((n) => n.title === 'PR #12 is ready to merge')).toHaveLength(2);
         expect(h.asked).toEqual([]);
+    });
+
+    it('ready: no check registered yet is not ready, however clean the merge state reads', async () => {
+        const bare: PrView = { ...quiet, mergeStateStatus: 'CLEAN', statusCheckRollup: [] };
+        const h = harness([bare, bare]);
+
+        await watch(h);
+
+        expect(h.notes.map((n) => n.title)).toEqual(['PR #12 merged']);
+    });
+
+    it('ready: a check that registers later makes it ready once it is done', async () => {
+        const bare: PrView = { ...quiet, mergeStateStatus: 'CLEAN', statusCheckRollup: [] };
+        const done: PrView = { ...bare, statusCheckRollup: [{ __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }] };
+        const h = harness([bare, done]);
+
+        await watch(h);
+
+        expect(h.notes.map((n) => n.title)).toEqual(['PR #12 is ready to merge', 'PR #12 merged']);
+    });
+
+    it('ready: a repository without checks is ready once its head has shown none for the grace period', async () => {
+        const bare: PrView = { ...quiet, mergeStateStatus: 'CLEAN', statusCheckRollup: [] };
+        const h = harness([bare, bare, bare]);
+        let clock = 0;
+        h.deps.now = () => clock;
+        h.deps.sleep = async () => { clock += NO_CHECKS_GRACE_MS / 2; };
+
+        await watch(h);
+
+        expect(h.notes.map((n) => n.title)).toEqual(['PR #12 is ready to merge', 'PR #12 merged']);
     });
 
     it('ready: a draft is not ready', async () => {

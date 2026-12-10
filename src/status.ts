@@ -142,12 +142,12 @@ const listenerCheck = (listener: ReturnType<StatusDeps['listener']>, version: st
 const onlyFailing = (rows: ServiceHealthRow[]): boolean =>
     rows.some((row) => row.failing) && !rows.some((row) => row.state === 'fail');
 
-const serviceCheck = (rows: ServiceHealthRow[]): HealthCheck[] => {
+const serviceCheck = (rows: ServiceHealthRow[], restart: string): HealthCheck[] => {
     if (rows.length === 0) return [];
     const broken = rows.filter((row) => row.state !== 'pass');
     if (broken.length === 0) return [pass('service', 'login-time service installed')];
     return [bad('service', broken.some((row) => row.state === 'fail') ? 'fail' : 'warn', 'service-unhealthy',
-        broken.map((row) => row.label).join('; '), onlyFailing(rows) ? RESTART : REGISTER)];
+        broken.map((row) => row.label).join('; '), onlyFailing(rows) ? restart : REGISTER)];
 };
 
 /** The server's view: it answers, takes the key, and lists this computer online under its own key. */
@@ -234,7 +234,7 @@ export const collectStatus = async (deps: StatusDeps): Promise<HealthCheck[]> =>
     const down = rows.some((row) => row.unloaded);
     const restart = deps.serviceElsewhere() || down ? REGISTER : RESTART;
     // With a service installed and nothing running, launchd may have it unloaded: only registering starts that.
-    checks.push(listenerCheck(listener, deps.version, restart, rows.length && !onlyFailing(rows) ? REGISTER : restart), ...serviceCheck(rows));
+    checks.push(listenerCheck(listener, deps.version, restart, rows.length && !onlyFailing(rows) ? REGISTER : restart), ...serviceCheck(rows, restart));
     // The two network waits run side by side.
     const [server, latest] = await Promise.all([
         loggedIn ? serverChecks(deps, listener !== null, restart) : [],

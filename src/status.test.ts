@@ -152,6 +152,10 @@ describe('hwip status checks', () => {
         const failing = () => [{ label: 'the unit keeps failing', state: 'warn' as const, failing: true as const }];
         expect(await fix({ serviceRows: failing }, 'service')).toBe('hwip listener --restart');
         expect(await fix({ serviceRows: failing, listener: () => null }, 'listener')).toBe('hwip listener --restart');
+        // Unless it was registered from another install, or something about the registration is broken too.
+        expect(await fix({ serviceRows: failing, serviceElsewhere: () => true }, 'service')).toBe('hwip listener --install-service');
+        const broken = () => [...failing(), { label: 'service points at /gone', state: 'fail' as const }];
+        expect(await fix({ serviceRows: broken }, 'service')).toBe('hwip listener --install-service');
         expect(await fix({ listener: () => null }, 'listener')).toBe('hwip listener --restart');
         expect(await fix({ listener: stale }, 'listener')).toBe('hwip listener --restart');
         expect(await fix({ listener: stale, serviceElsewhere: () => true }, 'listener')).toBe('hwip listener --install-service');

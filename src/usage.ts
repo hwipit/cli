@@ -25,6 +25,9 @@ Commands:
   uninstall       Remove Hwip from all detected agents
   verify          Check installation health across detected agents
   check-update    Check whether a newer Hwip version is available
+  status          Is this computer reachable from the phone? One line per
+                  check, with the command that fixes each problem; exit 1
+                  when something is broken (--json: codes for scripts)
   notify          Send a push notification
   ask             Ask the phone a question and WAIT for the answer
                   (--title required, --body, --actions id:Label,…,

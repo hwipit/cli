@@ -731,6 +731,8 @@ export const restartService = (deps: OpDeps = defaultOpDeps()): ServiceOpResult 
 export interface ServiceHealthRow {
     readonly label: string;
     readonly state: 'pass' | 'warn' | 'fail';
+    /** The manager does not hold the service, see {@link serviceLoaded}. */
+    readonly unloaded?: true;
 }
 
 /** The two live facts a health check can't read off the plist. */
@@ -744,7 +746,11 @@ export interface ServiceProbe {
 const pathHasTmux = (pathEnv: string): boolean =>
     pathEnv.split(':').filter(Boolean).some((dir) => existsSync(join(dir, 'tmux')));
 
-const jobIsLoaded = (): boolean => runLaunchctl(['print', serviceTarget()]).ok;
+/** Under `sudo` the job to ask about is still the invoking user's, not root's (`launchctl print` reads any GUI domain). */
+const jobIsLoaded = (): boolean => {
+    const sudoUid = process.getuid?.() === 0 ? process.env.SUDO_UID : undefined;
+    return runLaunchctl(['print', sudoUid ? `gui/${sudoUid}/${SERVICE_LABEL}` : serviceTarget()]).ok;
+};
 
 export const defaultServiceProbe: ServiceProbe = { tmuxOnPath: pathHasTmux, loaded: jobIsLoaded };
 
@@ -753,6 +759,16 @@ export const systemdServiceProbe: ServiceProbe = {
     tmuxOnPath: pathHasTmux,
     loaded: () => runSystemctl(['is-active', '--quiet', SERVICE_UNIT]).ok,
 };
+
+/**
+ * The one judgement of whether the service manager holds the service: launchd has the job loaded,
+ * systemd has the unit running. When it does not, the advice is `--install-service`, which loads
+ * and starts it: launchd cannot kickstart an unloaded job, and a stopped systemd unit gets the same
+ * advice though `--restart` would start it. A manager that cannot be asked (root without the user's systemd bus) reads as
+ * not loaded: registering is safe either way. Goes by platform, as {@link serviceInstalled} does.
+ */
+export const serviceLoaded = (platform: NodeJS.Platform = process.platform): boolean =>
+    (platform === 'linux' ? systemdServiceProbe : defaultServiceProbe).loaded();
 
 /**
  * Why this exists: every way the service breaks leaves it looking installed.
@@ -815,10 +831,10 @@ export const serviceHealthChecks = (
         status.manager === 'systemd'
             ? probe.loaded()
                 ? { label: 'systemd is running the unit', state: 'pass' }
-                : { label: 'registered but systemd is not running it — start it: hwip listener --restart', state: 'warn' }
+                : { label: 'registered but systemd is not running it — start it: hwip listener --install-service', state: 'warn', unloaded: true }
             : probe.loaded()
                 ? { label: 'launchd is running the job', state: 'pass' }
-                : { label: 'registered but launchd is not running it — it returns at the next login', state: 'warn' },
+                : { label: 'registered but launchd is not running it — it returns at the next login, or load it now: hwip listener --install-service', state: 'warn', unloaded: true },
     );
 
     return rows;

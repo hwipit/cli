@@ -40,6 +40,16 @@ Commands:
                   A run cut short is taken up by the same command run again
                   from the same place while the question is open: nothing
                   is sent, and the JSON carries "resumed":true
+  watch-pr [<number|url|branch>] [--repo owner/name]
+                  Watch a pull request with the gh CLI until it is merged or
+                  closed (the current branch's one when none is named). Failed
+                  checks, once all have finished, and a conflict with the base
+                  become a question on the phone; "Send to agent to fix", or a
+                  typed answer, is typed into the agent session: --to <session>,
+                  else the tmux session this runs in. With neither, it only
+                  notifies. --interval <secs> [default: 60, at least 15];
+                  --timeout <secs> a question stays open [default: 3600];
+                  --hook <hook-id> instead of the saved one
   ask-context [status|on|off|show] [--global]
                   Switch the context a sealed question carries (the git diff
                   against HEAD and the terminal's last lines, masked), for

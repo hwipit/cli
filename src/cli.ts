@@ -673,7 +673,7 @@ const collectPassthrough = (argv: string[], cmd: string): string[] => {
 // ── Main ────────────────────────────────────────────────────────
 
 /** The commands that show, and clear, the recorded key changes. */
-const KEY_CHANGE_SURFACES = new Set(['verify', 'trust', 'test', 'notify', 'ask']);
+const KEY_CHANGE_SURFACES = new Set(['verify', 'trust', 'test', 'notify', 'ask', 'watch-pr']);
 
 const main = async (): Promise<number> => {
   const { args, sendArgv } = parseCliArgv(process.argv);
@@ -750,6 +750,8 @@ const main = async (): Promise<number> => {
       return handleChannel(args);
     case 'ask':
       return (await import('./ask.js')).handleAsk(args);
+    case 'watch-pr':
+      return (await import('./watch-pr.js')).handleWatchPr(args);
     case 'ask-context':
       return (await import('./ask-context-switch.js')).handleAskContext(args);
     case 'file-view':

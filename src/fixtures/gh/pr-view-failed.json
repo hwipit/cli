@@ -1,0 +1,48 @@
+{
+  "number": 12,
+  "title": "feat: add the thing",
+  "url": "https://github.com/acme/app/pull/12",
+  "state": "OPEN",
+  "isDraft": false,
+  "headRefOid": "abcdef0123456789abcdef0123456789abcdef01",
+  "mergeable": "MERGEABLE",
+  "mergeStateStatus": "BLOCKED",
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-12-09T04:55:23Z",
+      "conclusion": "FAILURE",
+      "detailsUrl": "https://github.com/acme/app/actions/runs/1/job/4",
+      "name": "test",
+      "startedAt": "2026-12-09T04:52:58Z",
+      "status": "COMPLETED",
+      "workflowName": "ci"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-12-09T04:55:23Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/acme/app/actions/runs/1/job/4",
+      "name": "lint",
+      "startedAt": "2026-12-09T04:52:58Z",
+      "status": "COMPLETED",
+      "workflowName": "ci"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-12-09T04:55:23Z",
+      "conclusion": "CANCELLED",
+      "detailsUrl": "https://github.com/acme/app/actions/runs/1/job/3",
+      "name": "old",
+      "startedAt": "2026-12-09T04:52:58Z",
+      "status": "COMPLETED",
+      "workflowName": "ci"
+    },
+    {
+      "__typename": "StatusContext",
+      "context": "deploy/preview",
+      "state": "ERROR",
+      "targetUrl": "https://deploy.example/1"
+    }
+  ]
+}

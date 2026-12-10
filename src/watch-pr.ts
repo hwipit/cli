@@ -7,7 +7,8 @@
  * body and no log ever goes there.
  */
 import { execFile } from 'node:child_process';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { linkSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentSessionContext } from './agent-session.js';
 import { AgentTargetError, resolveAgentTarget, type AgentTargetDevice } from './agent-target.js';
@@ -18,7 +19,7 @@ import { commandRefusalMessage, sealedCommand } from './command-seal.js';
 import { keyIsFromFile, loadConfig, resolveBaseUrl, resolvedEnv, resolveHookId } from './config.js';
 import { stateDir } from './gate.js';
 import { HwipHook } from './hwip-hook.js';
-import { mkdirHandedBack } from './private-files.js';
+import { mkdirExclusiveHandedBack, mkdirHandedBack } from './private-files.js';
 import { readTextIfExists, replaceFile } from './replace-file.js';
 
 export interface CheckEntry {
@@ -83,6 +84,8 @@ export interface WatchDeps {
     /** The state of one pull request, by its URL. */
     state: (url: string) => WatchState;
     sleep: (ms: number) => Promise<void>;
+    /** The clock, in ms; `Date.now` when absent. */
+    now?: () => number;
     log: (line: string) => void;
     err: (line: string) => void;
 }
@@ -237,10 +240,20 @@ const remarksEvent = (view: PrView, remarks: readonly Remark[]): Event => {
     };
 };
 
-/** Nothing is left between this pull request and its merge button. */
-const isReady = (view: PrView): boolean => {
+/**
+ * How long a head may show no check at all before it counts as a repository without checks. A check is
+ * registered a moment after a push, and until then the merge state already reads CLEAN.
+ */
+export const NO_CHECKS_GRACE_MS = 180_000;
+
+/**
+ * Nothing is left between this pull request and its merge button. `checksGrace`: no check has shown on
+ * this head for the whole grace period, so none is coming.
+ */
+const isReady = (view: PrView, checksGrace: boolean): boolean => {
     const { pending, failed } = checksOf(view);
-    return !view.isDraft && view.mergeStateStatus === 'CLEAN' && !pending && failed.length === 0;
+    const registered = view.statusCheckRollup.length > 0 || checksGrace;
+    return registered && !view.isDraft && view.mergeStateStatus === 'CLEAN' && !pending && failed.length === 0;
 };
 
 const FIX_ACTIONS: AskAction[] = [{ id: 'fix', label: 'Send to agent to fix' }, { id: 'ignore', label: 'Ignore' }];
@@ -304,6 +317,9 @@ export const runWatchPr = async (options: WatchOptions, deps: WatchDeps): Promis
     let me = '';
     let url = '';
     let failures = 0;
+    const now = deps.now ?? Date.now;
+    // When this head was first seen with no check.
+    let bare = null as { head: string; since: number } | null;
     for (;;) {
         try {
             const view = await deps.view(selector);
@@ -362,8 +378,10 @@ export const runWatchPr = async (options: WatchOptions, deps: WatchDeps): Promis
                     },
                 );
             }
+            if (view.statusCheckRollup.length > 0) bare = null;
+            else if (bare?.head !== view.headRefOid) bare = { head: view.headRefOid, since: now() };
             const ready = `ready:${view.headRefOid}`;
-            if (isReady(view) && !seen.has(ready)) {
+            if (isReady(view, bare !== null && now() - bare.since >= NO_CHECKS_GRACE_MS) && !seen.has(ready)) {
                 // Its own catch: a notice that cannot go out is not a pull request that cannot be read.
                 try {
                     await deps.notify({ title: `PR #${view.number} is ready to merge`, body: oneLine(view.title, 200), url: view.url });
@@ -388,27 +406,92 @@ export const runWatchPr = async (options: WatchOptions, deps: WatchDeps): Promis
     }
 };
 
+/** The pid in a lock file; 0 when it is empty or not ours. The text is `pid` or `pid:token`. */
+const holderOf = (text: string): number => {
+    const pid = Number(text.split(':')[0]);
+    return Number.isInteger(pid) && pid > 0 ? pid : 0;
+};
+
+const isCode = (err: unknown, code: string): boolean => err instanceof Error && 'code' in err && err.code === code;
+
+const sleepSync = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+
+/** A takeover that has run this long was left by a process that died in it. */
+const TAKEOVER_STALE_MS = 10_000;
+
+/**
+ * Takes `lock` for `pid`, exactly one caller at a time. The file is created whole under a private name and
+ * linked into place, so no one reads it half written and a creation that finds it taken fails. A lock whose
+ * process is gone is removed only by the holder of the `.takeover` directory (mkdir is exclusive), which looks
+ * at the lock again first: nobody else removes a lock, and nobody can link while the stale one stands, so
+ * the one that removes it is the one that read it. Returns the token that proves the lock is still ours.
+ */
+const takeLock = (lock: string, pid: number): string => {
+    const token = `${pid}:${randomUUID()}`;
+    const mine = `${lock}.${token.replace(':', '-')}`;
+    const takeover = `${lock}.takeover`;
+    writeFileSync(mine, token, { mode: 0o600 });
+    try {
+        for (let round = 0; round < 200; round += 1) {
+            try {
+                linkSync(mine, lock);
+                return token;
+            } catch (err) {
+                // Anything but a lock already there — no permission, a full disk — is the error to report.
+                if (!isCode(err, 'EEXIST')) throw err;
+            }
+            const holderNow = (): number => {
+                try {
+                    return holderOf(readFileSync(lock, 'utf8'));
+                } catch (err) {
+                    if (isCode(err, 'ENOENT')) return -1;
+                    throw err;
+                }
+            };
+            const alive = (holder: number): boolean => holder > 0 && holder !== pid && processAlive(holder);
+            const holder = holderNow();
+            if (holder === -1) continue;
+            if (alive(holder)) throw new Error(`this pull request is already watched by process ${holder}`);
+            try {
+                mkdirExclusiveHandedBack(takeover);
+            } catch (err) {
+                if (!isCode(err, 'EEXIST')) throw err;
+                // Another taker is at it: wait for its outcome, unless it died in the middle.
+                try {
+                    if (Date.now() - statSync(takeover).mtimeMs > TAKEOVER_STALE_MS) rmdirSync(takeover);
+                } catch { /* gone, or removed by someone else */ }
+                sleepSync(10);
+                continue;
+            }
+            try {
+                const again = holderNow();
+                if (again !== -1 && !alive(again)) rmSync(lock, { force: true });
+            } finally {
+                rmdirSync(takeover);
+            }
+        }
+        throw new Error('this pull request\'s lock keeps changing hands');
+    } finally {
+        rmSync(mine, { force: true });
+    }
+};
+
 /**
  * The state of one pull request under `dir`, held by one watcher at a time: two would ask everything
- * twice. A lock left by a process that is gone is taken over.
+ * twice. A lock left by a process that is gone is taken over, by one taker only.
  */
 export const fileState = (dir: string, url: string, pid = process.pid): WatchState => {
     const [, owner, repo, , number] = new URL(url).pathname.split('/');
     const path = join(dir, `${owner}__${repo}__${number}.json`.replace(/[^\w.-]/g, '_'));
     const lock = `${path}.lock`;
     mkdirHandedBack(dir, 0o700);
-    try {
-        writeFileSync(lock, String(pid), { flag: 'wx', mode: 0o600 });
-    } catch (err) {
-        // Anything but a lock already there — no permission, a full disk — is the error to report.
-        if (!(err instanceof Error && 'code' in err && err.code === 'EEXIST')) throw err;
-        const holder = Number(readFileSync(lock, 'utf8'));
-        if (holder > 0 && holder !== pid && processAlive(holder)) {
-            throw new Error(`this pull request is already watched by process ${holder}`);
-        }
-        writeFileSync(lock, String(pid));
-    }
-    process.once('exit', () => rmSync(lock, { force: true }));
+    const token = takeLock(lock, pid);
+    // Only our own lock: after a takeover the file is someone else's.
+    process.once('exit', () => {
+        try {
+            if (readFileSync(lock, 'utf8') === token) rmSync(lock, { force: true });
+        } catch { /* gone already */ }
+    });
 
     const load = (): Set<string> => {
         const text = readTextIfExists(path);

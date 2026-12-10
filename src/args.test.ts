@@ -175,8 +175,8 @@ describe('a value that looks like a flag', () => {
         const withValue = Object.keys(FLAG_KINDS).filter((f) => FLAG_KINDS[f] === 'value').sort();
 
         expect(withValue).toEqual([
-            'actions', 'allow-host', 'api-key', 'at', 'base-url', 'body', 'channel', 'days', 'device', 'every', 'hook', 'key', 'label', 'limit', 'marker',
-            'max-runtime', 'nonreadonly', 'only', 'priority', 'prompt', 'pushmode-default', 'session', 'timeout', 'title', 'tools', 'turns', 'type', 'url',
+            'actions', 'allow-host', 'api-key', 'at', 'base-url', 'body', 'channel', 'days', 'device', 'every', 'hook', 'interval', 'key', 'label', 'limit', 'marker',
+            'max-runtime', 'nonreadonly', 'only', 'priority', 'prompt', 'pushmode-default', 'repo', 'session', 'timeout', 'title', 'to', 'tools', 'turns', 'type', 'url',
             'web-url', 'ws-url', 'wt',
         ]);
     });

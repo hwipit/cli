@@ -98,7 +98,7 @@ export const matchKey = (question: AskedQuestion, where: { host: string; cwd: st
 const isMissing = (err: unknown): err is NodeJS.ErrnoException => err instanceof Error && 'code' in err && err.code === 'ENOENT';
 
 /** Signal 0 reaches nothing and fails for a pid that is not there (ESRCH). Any other failure — EPERM, another user's process — is of one that is. */
-const processAlive = (pid: number): boolean => {
+export const processAlive = (pid: number): boolean => {
     try {
         process.kill(pid, 0);
         return true;

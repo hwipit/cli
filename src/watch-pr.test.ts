@@ -27,6 +27,7 @@ const harness = (views: (PrView | Error)[], answer: AskOutcome | (() => Promise<
     const notes: Harness['notes'] = [];
     const errors: string[] = [];
     const deps: WatchDeps = {
+        login: async () => 'me',
         view: async () => {
             const next = queue.shift() ?? merged;
             if (next instanceof Error) throw next;
@@ -111,7 +112,7 @@ describe('watch-pr', () => {
 
             expect(h.sent).toEqual([]);
             expect(h.asked).toHaveLength(1);
-            expect([...h.seen]).toEqual([`ci:${failed.headRefOid}`]);
+            expect([...h.seen]).toEqual(['baseline', `ci:${failed.headRefOid}`, 'end:MERGED']);
         }
     });
 
@@ -193,7 +194,7 @@ describe('watch-pr', () => {
         await watch(h);
 
         expect(h.asked.length).toBeGreaterThan(1);
-        expect(h.seen.size).toBe(0);
+        expect([...h.seen]).toEqual(['baseline', 'end:MERGED']);
     });
 
     it('state: polling goes on while a question waits, and a new head is asked about', async () => {
@@ -218,5 +219,92 @@ describe('watch-pr', () => {
 
         expect(await watch(h)).toBe(1);
         expect(h.errors.join()).toContain('no pull requests found');
+    });
+
+    const reviewed = fixture('pr-view-reviewed');
+    const quiet: PrView = { ...reviewed, reviews: [], comments: [] };
+
+    it('review: comments that arrive after the watch began become one question, and none of their text is typed', async () => {
+        const h = harness([quiet, reviewed, reviewed]);
+
+        await watch(h);
+
+        expect(h.asked).toHaveLength(1);
+        expect(h.asked[0].title).toBe('PR #12: 2 new comments from alice, carol');
+        expect(h.asked[0].body).toContain('please rename this');
+        expect(h.asked[0].body).toContain('issuecomment-1');
+        expect(h.sent).toHaveLength(1);
+        expect(h.sent[0]).toContain('new review comments');
+        expect(h.sent[0]).not.toMatch(/Ignore previous|rename this|alice|carol/);
+    });
+
+    it('review: what was there when the watch first began is not asked about', async () => {
+        const seen = new Set<string>();
+        const first = harness([reviewed, reviewed], undefined, seen);
+        await watch(first);
+
+        expect(first.asked).toEqual([]);
+    });
+
+    it('review: a comment made while no watch ran is asked about by the next one', async () => {
+        const seen = new Set<string>();
+        await watch(harness([quiet], undefined, seen));
+        const again = harness([reviewed], undefined, seen);
+
+        await watch(again);
+
+        expect(again.asked).toHaveLength(1);
+    });
+
+    it('ready: says once per head that the pull request can be merged', async () => {
+        const clean: PrView = { ...quiet, mergeStateStatus: 'CLEAN' };
+        const h = harness([clean, clean, { ...clean, headRefOid: 'f'.repeat(40) }]);
+
+        await watch(h);
+
+        expect(h.notes.filter((n) => n.title === 'PR #12 is ready to merge')).toHaveLength(2);
+        expect(h.asked).toEqual([]);
+    });
+
+    it('ready: a draft is not ready', async () => {
+        const h = harness([{ ...quiet, mergeStateStatus: 'CLEAN', isDraft: true }]);
+
+        await watch(h);
+
+        expect(h.notes.map((n) => n.title)).toEqual(['PR #12 merged']);
+    });
+
+    it('ready: a merge or a close is said once and ends the watch', async () => {
+        const closed = harness([quiet, { ...quiet, state: 'CLOSED' }]);
+
+        expect(await watch(closed)).toBe(0);
+
+        expect(closed.notes.map((n) => n.title)).toEqual(['PR #12 closed']);
+    });
+
+    it('ready: a merge notice that cannot go out still ends the watch', async () => {
+        const h = harness([quiet]);
+        h.deps.notify = async () => { throw new Error('quota exceeded'); };
+
+        expect(await watch(h)).toBe(0);
+
+        expect(h.errors.join()).toContain('quota exceeded');
+    });
+
+    it('review: a watch that cannot read its own gh login does not start', async () => {
+        const h = harness([reviewed]);
+        h.deps.login = async () => { throw new Error('HTTP 403'); };
+
+        expect(await watch(h)).toBe(1);
+
+        expect(h.asked).toEqual([]);
+    });
+
+    it('ready: a pull request already merged when the watch began is only logged', async () => {
+        const h = harness([merged]);
+
+        expect(await watch(h)).toBe(0);
+
+        expect(h.notes).toEqual([]);
     });
 });

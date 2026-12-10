@@ -43,8 +43,10 @@ Commands:
   watch-pr [<number|url|branch>] [--repo owner/name]
                   Watch a pull request with the gh CLI until it is merged or
                   closed (the current branch's one when none is named). Failed
-                  checks, once all have finished, and a conflict with the base
-                  become a question on the phone; "Send to agent to fix", or a
+                  checks, once all have finished, a conflict with the base and
+                  others' reviews and comments become questions on the phone;
+                  ready to merge, merged and closed are notifications.
+                  "Send to agent to fix", or a
                   typed answer, is typed into the agent session: --to <session>,
                   else the tmux session this runs in. With neither, it only
                   notifies. --interval <secs> [default: 60, at least 15];

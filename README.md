@@ -1345,6 +1345,10 @@ hwip agent read dev_listener_ab12cd34:hwip-api --turns 5 --json
 hwip forget hwip-myapp-20260914-PLAN-11-32-44-pi
 hwip forget --ended                # every session tmux no longer has
 
+# Put a pull request's CI failures and review comments in the question inbox
+hwip watch-pr                      # the current branch's pull request
+hwip watch-pr 123 --repo acme/app --to hwip-api
+
 # Test connection
 hwip test
 
@@ -1394,6 +1398,7 @@ hwip notify --title "Hello" --json
 | `check-update` | Check whether a newer Hwip version is on npm |
 | `notify` | Send a push notification |
 | `ask` | Ask the phone a question and wait for the answer — for hooks, which cannot call the MCP `hwip_ask` tool. `--title` (required), `--body`, `--actions id:Label,…`, `--timeout <s>` (default 60), `--accepts-exit` for an agent's own ask (the phone may "send and exit" and attach files, and the answer settles REMOTE like `hwip_ask`; attached files are saved sealed-and-opened to `~/.hwip/attachments/<eventId>/`, their paths follow the text in `value` and are listed in `files`, and `missingFiles` names any not saved). Key and API base resolve like every command. Prints one JSON line — `{"answered":true,"actionId":…}` or `{"value":…}`, else `{"answered":false,"reason":"cancelled"\|"timeout"\|"error"}`; `"resumed":true` is added when the outcome is of a question an earlier run of the same command put up (see "A question cut short"). Exit 0 answered, 1 not. The question and the answer travel sealed, always (see Encryption); an answer that cannot be verified is an error, never an approval. With no app signed in to the account it prints `no app is signed in to this account` and exits 1 |
+| `watch-pr [number\|url\|branch]` | Watch a pull request with the `gh` CLI and put its failures and comments in the phone's question inbox — see *Watch a pull request* |
 | `ask-context [status\|on\|off\|show] [--global]` | The switch for the context a sealed question carries (a git diff against HEAD and the terminal's last lines, masked, sealed on every send — see Encryption). On unless turned off: `off` for the project the current directory is in (its repository root), `off --global` for every project, `on` to undo either; `status` says which applies. It is a state file under `$XDG_STATE_HOME/hwip` (`ask-context-off-<project hash>`, `ask-context-off-default`) and never leaves this machine; `HWIP_ASK_CONTEXT=0` switches it off for one run. A switch file that cannot be read counts as off. `show` prints one JSON line, `{"context": …}` — the summary and the masked original a question asked from the current directory would carry, `null` when there is nothing, with `"off"` naming why when the switch is off — and sends nothing (the MCP `hwip_ask` tool reads it) |
 | `file-view [status\|on\|off\|log] [--global]` | The switch for the phone browsing this computer's files (a session's repository — see Defense). On unless turned off: `off` for the project the current directory is in (its repository root), `off --global` for every project, `on` to undo either; `status` says which applies. A state file under `$XDG_STATE_HOME/hwip` (`file-view-off-<project hash>`, `file-view-off-default`) that never leaves this machine; a switch file that cannot be read counts as off. `log` prints the last 50 reads the phone made, from `~/.hwip/listener.log` (time, device, session, listing or file, path, bytes, secrets masked, result) |
 | `list` | List recent push notifications. An end-to-end encrypted push reads `[encrypted]` — this host cannot open it |
@@ -1412,6 +1417,37 @@ hwip notify --title "Hello" --json
 | `sh` | Open (or reattach) `hwip-<project>-sh`, a login shell the phone may type into — the one shell pane the listener does not refuse. `--label <x>` / `--detach` as for the agents; inside tmux it never attaches and prints a `switch-client` hint. Refuses a session of that name it did not open. Input must be addressed to this machine, is audited, and agents (`agent send`, `hwip_agent_send`) skip it — see [Defense](#defense) |
 | `mcp` | Run the MCP server on stdio, in this process. What agent MCP configs launch — `hwip install` registers it and you never type it. Replaces the old `npx -y @hwip/mcp-server` registration, which left an `npm exec` launcher resident alongside the server for the life of the session. `@hwip/mcp-server` ships as a dependency now, so it updates with the CLI rather than being re-fetched by `npx` on every launch — `hwip check-update` reports the version you actually have |
 | `listener` | (Usually unnecessary — `hwip cc` autospawns it.) Resident daemon: subscribes via WebSocket, reports tmux session inventory every 5 s, injects `agent.command` pushes into the matching session. Run in the foreground for SDK development; otherwise let `hwip cc` manage it |
+
+### Watch a pull request
+
+`hwip watch-pr` runs in the foreground until the pull request is merged or closed. It needs the
+[`gh` CLI](https://cli.github.com) signed in and `hwip install` done. To type an answer into a session,
+that session must be running with the listener on. Nothing on the server or on GitHub changes: it only reads.
+
+| On the pull request | On the phone |
+|---|---|
+| Checks failed (once none is still running), or it conflicts with its base | A question: *Send to agent to fix* / *Ignore* |
+| A review or comment by someone else (not an approval with no text, nor a dismissed review) | A question with who wrote it and the first lines |
+| Ready to merge (clean, not a draft), once per head commit | A notification |
+| Merged or closed | A notification, and the command exits 0 |
+
+*Send to agent to fix* types one line into the agent session (`--to`, else the tmux agent session the
+command runs in): the repository, number, head commit, what happened and the URL. A typed answer is added
+to it. The text of comments and the logs are never typed into the session — they are written by whoever
+can comment on the pull request, and the agent is told to read them as data. Without a session to type
+into, everything arrives as a notification.
+
+| Flag | Description |
+|------|-------------|
+| `--repo <owner/name>` | Repository of the pull request number (default: the current directory's) |
+| `--to <session>` | Where a fix request is typed: a name or `<deviceId>:<session>` key, as `agent send` takes |
+| `--interval <secs>` | Seconds between polls (default 60, at least 15) |
+| `--timeout <secs>` | How long a question stays open (default 3600, at most 86400) |
+| `--hook <hook-id>` | Ask through this hook instead of the saved one |
+
+An event is asked about once, also across runs (`~/.local/state/hwip/watch-pr/`). The first run takes
+the comments already there as read. One pull request has one watcher at a time. Each question counts
+toward the account's quota. Run it in the background with your shell, e.g. `hwip watch-pr &`.
 
 ### Notify Options
 

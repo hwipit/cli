@@ -1,8 +1,8 @@
 /**
  * `hwip watch-pr` — put a pull request's trouble in the phone's question inbox.
  *
- * `gh pr view` is polled; a head with failed checks or a conflict with its base becomes one question,
- * and a "fix" answer is typed into an agent session. What GitHub says about a pull request is written by
+ * `gh pr view` is polled; a head with failed checks or a conflict with its base, and new reviews and
+ * comments, become questions, and a "fix" answer is typed into an agent session. What GitHub says about a pull request is written by
  * whoever can open one or comment on it, so the line typed into the session only points at it: no comment
  * body and no log ever goes there.
  */
@@ -34,6 +34,16 @@ export interface CheckEntry {
     targetUrl?: string;
 }
 
+/** A review or a comment. */
+export interface Remark {
+    id: string;
+    author: string;
+    /** A review's state; empty for a comment. */
+    state: string;
+    body: string;
+    url: string;
+}
+
 export interface PrView {
     number: number;
     title: string;
@@ -44,9 +54,11 @@ export interface PrView {
     mergeable: string;
     mergeStateStatus: string;
     statusCheckRollup: CheckEntry[];
+    reviews: Remark[];
+    comments: Remark[];
 }
 
-export const PR_FIELDS = 'number,title,url,state,isDraft,headRefOid,mergeable,mergeStateStatus,statusCheckRollup';
+export const PR_FIELDS = 'number,title,url,state,isDraft,headRefOid,mergeable,mergeStateStatus,statusCheckRollup,reviews,comments';
 
 export interface Question {
     title: string;
@@ -62,6 +74,8 @@ export interface WatchState {
 
 export interface WatchDeps {
     view: (selector: string | undefined) => Promise<PrView>;
+    /** The `gh` account's login: its own remarks are not news, and the agent's replies would come back as questions. */
+    login: () => Promise<string>;
     ask: (question: Question) => Promise<AskOutcome>;
     notify: (note: { title: string; body: string; url: string }) => Promise<void>;
     /** Types into the agent session; null when there is none to type into. */
@@ -97,13 +111,22 @@ export const runGh = (args: readonly string[]): Promise<string> =>
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
+const remarksOf = (value: unknown): Remark[] =>
+    (Array.isArray(value) ? value.filter(isRecord) : []).map((r) => ({
+        id: String(r.id ?? ''),
+        author: isRecord(r.author) ? String(r.author.login ?? '') : '',
+        state: String(r.state ?? ''),
+        body: String(r.body ?? ''),
+        url: String(r.url ?? ''),
+    })).filter((r) => r.id);
+
 const isState = (value: unknown): value is PrView['state'] => value === 'OPEN' || value === 'CLOSED' || value === 'MERGED';
 
 export const parsePrView = (stdout: string): PrView => {
     const view: unknown = JSON.parse(stdout);
     const bad = (): Error => new Error('unexpected output from gh pr view');
     if (!isRecord(view)) throw bad();
-    const { number, title, url, state, isDraft, headRefOid, mergeable, mergeStateStatus, statusCheckRollup } = view;
+    const { number, title, url, state, isDraft, headRefOid, mergeable, mergeStateStatus, statusCheckRollup, reviews, comments } = view;
     if (typeof number !== 'number' || typeof url !== 'string' || typeof headRefOid !== 'string' || !isState(state)) throw bad();
     return {
         number,
@@ -115,6 +138,8 @@ export const parsePrView = (stdout: string): PrView => {
         mergeable: String(mergeable ?? ''),
         mergeStateStatus: String(mergeStateStatus ?? ''),
         statusCheckRollup: Array.isArray(statusCheckRollup) ? statusCheckRollup.filter(isRecord) : [],
+        reviews: remarksOf(reviews),
+        comments: remarksOf(comments),
     };
 };
 
@@ -180,6 +205,39 @@ const troubleOf = (view: PrView, seen: ReadonlySet<string>): Event | null => {
     };
 };
 
+const MAX_QUOTED = 5;
+
+/** Reviews and comments someone else left. A bare approval and a dismissed review ask for nothing; a pending one is not up yet. */
+const newRemarks = (view: PrView, seen: ReadonlySet<string>, me: string): Remark[] =>
+    [...view.reviews, ...view.comments].filter((r) =>
+        !seen.has(`remark:${r.id}`)
+        && r.author !== me
+        && r.state !== 'PENDING' && r.state !== 'DISMISSED'
+        && !(r.state === 'APPROVED' && !r.body.trim()));
+
+const remarksEvent = (view: PrView, remarks: readonly Remark[]): Event => {
+    const authors = [...new Set(remarks.map((r) => oneLine(r.author, 40)))].join(', ');
+    const count = remarks.length === 1 ? 'new comment' : `${remarks.length} new comments`;
+    const quoted = remarks.slice(0, MAX_QUOTED).flatMap((r) => [
+        `${oneLine(r.author, 40)}${r.state ? ` (${oneLine(r.state, 30)})` : ''}: ${oneLine(r.body, 200) || '(inline comments)'}`,
+        ...(r.url ? [oneLine(r.url, 300)] : []),
+    ]);
+    const more = remarks.length > MAX_QUOTED ? [`+${remarks.length - MAX_QUOTED} more`] : [];
+    return {
+        keys: remarks.map((r) => `remark:${r.id}`),
+        title: `PR #${view.number}: ${count} from ${authors}`,
+        body: [oneLine(view.title, 200), ...quoted, ...more, view.url].join('\n'),
+        // Neither the text nor the names: both are whatever their writer chose.
+        message: typedLine(view, 'new review comments'),
+    };
+};
+
+/** Nothing is left between this pull request and its merge button. */
+const isReady = (view: PrView): boolean => {
+    const { pending, failed } = checksOf(view);
+    return !view.isDraft && view.mergeStateStatus === 'CLEAN' && !pending && failed.length === 0;
+};
+
 const FIX_ACTIONS: AskAction[] = [{ id: 'fix', label: 'Send to agent to fix' }, { id: 'ignore', label: 'Ignore' }];
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -209,6 +267,9 @@ const deliver = async (event: Event, url: string, state: WatchState, deps: Watch
     }
 };
 
+/** Kept once the first watch has taken note of what was already on the pull request. */
+const BASELINE = 'baseline';
+
 /**
  * Poll until the pull request is merged or closed. Questions wait beside the polling, so a new head
  * is seen while an earlier one is still unanswered.
@@ -217,23 +278,56 @@ export const runWatchPr = async (options: WatchOptions, deps: WatchDeps): Promis
     let selector = options.selector;
     let state: WatchState | undefined;
     const waiting = new Set<string>();
+    let me = '';
     for (;;) {
         try {
             const view = await deps.view(selector);
             if (!state) {
+                // Before the state is taken: a watch that cannot tell its own remarks does not start.
+                me = await deps.login();
                 state = deps.state(view.url);
                 // From here on the same pull request, whatever branch is checked out later.
                 selector = view.url;
                 deps.log(`watching ${refOf(view)} every ${options.intervalSeconds}s`);
             }
-            if (view.state !== 'OPEN') return 0;
+            const kept = state.load();
+            if (view.state !== 'OPEN') {
+                const what = view.state === 'MERGED' ? 'merged' : 'closed';
+                const title = `PR #${view.number} ${what}`;
+                // No baseline: it was over before any watch saw it open, so there is nothing to tell.
+                if (kept.has(BASELINE) && !kept.has(`end:${view.state}`)) {
+                    // Tried once: a notice that cannot go out must not keep a finished watch polling.
+                    try {
+                        await deps.notify({ title, body: oneLine(view.title, 200), url: view.url });
+                        state.add([`end:${view.state}`]);
+                    } catch (err) {
+                        deps.err(`${title}: the notification could not be sent (${errorText(err)})`);
+                    }
+                }
+                deps.log(title);
+                return 0;
+            }
+            // What was said before the first watch is history, not news.
+            if (!kept.has(BASELINE)) {
+                state.add([BASELINE, ...[...view.reviews, ...view.comments].map((r) => `remark:${r.id}`)]);
+            }
             const seen = new Set([...state.load(), ...waiting]);
-            const event = troubleOf(view, seen);
-            if (event) {
+            const events: Event[] = [];
+            const trouble = troubleOf(view, seen);
+            if (trouble) events.push(trouble);
+            const remarks = newRemarks(view, seen, me);
+            if (remarks.length > 0) events.push(remarksEvent(view, remarks));
+            for (const event of events) {
+                const held = state;
                 event.keys.forEach((key) => waiting.add(key));
-                void deliver(event, view.url, state, deps)
+                void deliver(event, view.url, held, deps)
                     .catch((err: unknown) => deps.err(`${event.title}: ${errorText(err)}`))
                     .finally(() => event.keys.forEach((key) => waiting.delete(key)));
+            }
+            const ready = `ready:${view.headRefOid}`;
+            if (isReady(view) && !seen.has(ready)) {
+                await deps.notify({ title: `PR #${view.number} is ready to merge`, body: oneLine(view.title, 200), url: view.url });
+                state.add([ready]);
             }
         } catch (err) {
             deps.err(errorText(err));
@@ -243,9 +337,6 @@ export const runWatchPr = async (options: WatchOptions, deps: WatchDeps): Promis
         await deps.sleep(options.intervalSeconds * 1000);
     }
 };
-
-/** The most events kept per pull request: far past what one collects, and the file stays small. */
-const MAX_KEPT = 500;
 
 /**
  * The state of one pull request under `dir`, held by one watcher at a time: two would ask everything
@@ -276,7 +367,7 @@ export const fileState = (dir: string, url: string, pid = process.pid): WatchSta
     return {
         load,
         add: (keys) => {
-            const seen = [...new Set([...load(), ...keys])].slice(-MAX_KEPT);
+            const seen = [...new Set([...load(), ...keys])];
             replaceFile(path, `${JSON.stringify({ seen })}\n`, undefined, 0o600);
         },
     };
@@ -370,6 +461,11 @@ export const handleWatchPr = async (args: Record<string, string | boolean>): Pro
                 { apiKey, baseUrl, hookId, ...question, timeoutSeconds, ...session },
                 liveDeps({ apiKey, baseUrl, deadline: Date.now() + timeoutSeconds * 1000 }),
             ),
+            login: async () => {
+                const login = (await runGh(['api', 'user', '--jq', '.login'])).trim();
+                if (!login) throw new Error('gh did not say which account it is signed in to');
+                return login;
+            },
             notify: async (note) => {
                 await hook.notify({ ...note, type: 'link', ...session });
             },

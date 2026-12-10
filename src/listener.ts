@@ -6161,11 +6161,15 @@ const openPushBody = async (push: PushItem, me: string): Promise<Awaited<ReturnT
  * What the banner says under the file name: the sender's push title
  * (`[project] name.ext` from the MCP, or whatever the phone typed) — it is
  * inside the encrypted body, so open it with our slot when we can; otherwise
- * the plaintext title, then the sender device id. Never throws — the banner
- * is not worth a lost file.
+ * the plaintext title, then the sender device id. A sender whose key checked
+ * out (`verified`) speaks through the sealed title only: the plaintext title
+ * and the stamped id are the relay's. Never throws — the banner is not worth
+ * a lost file.
  */
-const describeSender = (push: PushItem, opened: { title?: string } | null): string =>
-    `from ${opened?.title || push.title || push.senderDeviceId || 'another device'}`;
+const describeSender = (push: PushItem, opened: { title?: string } | null, verified = false): string => {
+    if (verified) return `from ${opened?.title || 'another device'}`;
+    return `from ${opened?.title || push.title || push.senderDeviceId || 'another device'}`;
+};
 
 /**
  * A sealed file as it really is. Its record says `file` and a padded size
@@ -6210,8 +6214,39 @@ const handleFilePush = async (push: PushItem, deps: HandlePushDeps): Promise<boo
     if (files.length === 0) return false;
     const save = deps.saveFile ?? defaultSaveFile;
     const notify = deps.notify ?? notifyDesktop;
-    const opened = await openPushBody(push, me);
-    const from = describeSender(push, opened);
+    const trust = subscriberTrust;
+    // A push sealed for this machine, on a listener that pins its senders, says who sent it inside the sealed body: that
+    // sender is checked like a sealed command's before a byte is fetched. A plain push keeps the old rules (refused
+    // below once the listener only seals).
+    const sealedForMe = !!(trust && push.deviceKeyMap?.[me] && push.senderPublicKey && push.body);
+    if (trust && !sealedForMe && trust.sealedOnly()) {
+        log(`! file push ${push.pushId}: not sealed for this machine, and this listener takes sealed files only — drop`);
+        return false;
+    }
+    let opened: Awaited<ReturnType<typeof decryptPushBodyForDevice>> | null;
+    if (trust && sealedForMe) {
+        const drop = (why: string): false => {
+            log(`! file push ${push.pushId}: ${why} — drop`);
+            return false;
+        };
+        try {
+            await initDeviceCrypto();
+            opened = await decryptPushBodyForDevice(push.body!, push.deviceKeyMap![me], push.senderPublicKey!);
+        } catch (err) {
+            return drop(`would not open (${err instanceof Error ? err.message : String(err)})`);
+        }
+        if (!opened.from && push.senderDeviceId?.startsWith('api_')) return drop('sent with an API key, and the sealed body does not name the machine');
+        const checked = await checkSealedSender(trust, push, me, opened.from);
+        if (typeof checked === 'string') return drop(checked);
+        // The sealed list, when the sender gave one, binds the attachments to the message (by IV, in order).
+        const named = opened.files;
+        if (named && (files.length !== named.length || files.some((f, i) => f.iv !== named[i].iv))) {
+            return drop('attachments are not the ones the sealed body names');
+        }
+    } else {
+        opened = await openPushBody(push, me);
+    }
+    const from = describeSender(push, opened, sealedForMe);
     let saved = 0;
     const announce = (f: PushFileAttachment, dest: string): void => {
         saved++;
@@ -6315,6 +6350,34 @@ export const gcAttachments = (
 };
 
 /**
+ * Who sealed a push, and whether that machine's key checks out. A send made with an API key is stamped `api_<keyId>` by
+ * the server, so the machine that sealed it names itself (`from`, inside the sealed body); a device id stamped beside it
+ * has to be the same one. This machine's own key is judged against the key it holds; any other sender's is checked like a
+ * stream subscriber's (registered for that device, and pinned). Returns the sender and its key, or why not.
+ */
+const checkSealedSender = async (
+    trust: SubscriberTrust,
+    push: PushItem,
+    me: string,
+    from: string | undefined,
+): Promise<{ sender: string; key: string } | string> => {
+    const sender = from ?? push.senderDeviceId;
+    if (!sender) return 'no sender named';
+    if (from && push.senderDeviceId?.startsWith('dev_') && push.senderDeviceId !== from) return 'stamped by one machine, sealed as another';
+    if (!push.senderPublicKey) return 'no sealing key';
+    // Another session on this very machine seals with this machine's own key; the account's list and the pins
+    // (which a relay can write into) have no say in that.
+    if (sender === me) {
+        const own = getDevicePublicKey();
+        if (!own || !samePublicKey(own, push.senderPublicKey)) return 'sealed as this machine, but not with its key';
+        return { sender, key: own };
+    }
+    const admission = await trust.admit({ deviceId: sender, publicKey: push.senderPublicKey });
+    if (admission.kind !== 'seal') return "the sender's key did not check out";
+    return { sender, key: admission.publicKey };
+};
+
+/**
  * The text of a sealed `agent.command` (M5 D8), or null when it is not one
  * this machine types. The sender is the device the sealed label names in
  * `from` (a send made with an API key is stamped `api_<keyId>`, which says
@@ -6362,23 +6425,9 @@ const openSealedCommand = async (
     if (!cmd) return drop('no command label (not a command)');
     if (keys !== undefined && !resolveKeys(keys)) return drop('sealed keys outside the whitelist');
     if (ifPrompt !== undefined && !isPromptId(ifPrompt)) return drop('sealed ifPrompt is not a prompt id');
-    // A send made with an API key is stamped `api_<keyId>` by the server, so the machine that sealed it names itself in
-    // the label. A device id stamped beside it has to be the same one.
-    const sender = cmd.from ?? push.senderDeviceId;
-    if (!sender) return drop('no sender named');
-    if (cmd.from && push.senderDeviceId?.startsWith('dev_') && push.senderDeviceId !== cmd.from) return drop('stamped by one machine, sealed as another');
-    // Another session on this very machine seals with this machine's own key; the account's list and the pins
-    // (which a relay can write into) have no say in that.
-    let senderKey: string;
-    if (sender === me) {
-        const own = getDevicePublicKey();
-        if (!own || !samePublicKey(own, push.senderPublicKey)) return drop(`sealed as this machine, but not with its key`);
-        senderKey = own;
-    } else {
-        const admission = await trust.admit({ deviceId: sender, publicKey: push.senderPublicKey });
-        if (admission.kind !== 'seal') return drop(`the sender's key did not check out`);
-        senderKey = admission.publicKey;
-    }
+    const checked = await checkSealedSender(trust, push, me, cmd.from);
+    if (typeof checked === 'string') return drop(checked);
+    const { sender, key: senderKey } = checked;
     if (cmd.session !== session || cmd.device !== me) return drop('labelled for another session or machine');
     const attached = push.files ?? [];
     const named = opened.files ?? [];

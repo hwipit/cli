@@ -1567,7 +1567,13 @@ files are opened with this machine's own device key on the way down; nothing
 is buffered, so a 1 GB recording streams straight to disk. A sealed-only
 listener saves only files sealed for this machine: a plain one is logged and
 skipped, since anyone who can write a push could have chosen its bytes and
-name. Bytes are fetched only from an `https` S3 address (a loopback one when
+name. A file sealed for this machine is saved only when its sender checks out
+the way a sealed command's does: the machine the sealed body names (`from`,
+or the device id the server stamped) must hold the key that sealed it in the
+account's device list and in this listener's pins, and the attachments must be
+the ones the sealed body lists. A file sealed with an API key's send and no
+`from` (an `hwip_file` from an mcp-server older than this change) is
+dropped; update that machine's mcp-server. Bytes are fetched only from an `https` S3 address (a loopback one when
 the base URL is loopback, for the local server), with redirects refused, and
 a download stops past 1.25 GiB — the 1 GiB plan limit plus the padding and
 tag a sealed file carries. `agent.command`

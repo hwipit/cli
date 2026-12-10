@@ -208,6 +208,7 @@ export const encryptPushBodyForDevices = async (
     messageKey,
     new TextEncoder().encode(
       JSON.stringify({
+        from: input.from,
         title: input.title,
         body: input.body,
         url: input.url,
@@ -459,6 +460,8 @@ export interface SealedAnswerLabel {
 
 /** What `encryptPushBodyForDevices` seals. Keys left out are left out of the plaintext JSON. */
 export interface PushBodyInput {
+  /** The device id of the machine that sealed this body: what the receiver checks the sender's key against. */
+  from?: string;
   title?: string;
   body?: string;
   url?: string;
@@ -674,6 +677,8 @@ export const decryptPushBodyForDevice = async (
   /** A schedule request inside a sealed command (F8); its fields are the listener's to check. */
   schedule?: Record<string, unknown>;
   context?: SealedAskContext;
+  /** The device id that sealed the body, when the sealed body names it. */
+  from?: string;
 }> => {
   const envelope = JSON.parse(body) as { ciphertext?: unknown; iv?: unknown };
   if (typeof envelope.ciphertext !== 'string' || typeof envelope.iv !== 'string') {
@@ -688,7 +693,7 @@ export const decryptPushBodyForDevice = async (
   );
   // A SyntaxError from JSON.parse quotes the start of the text it could not read, and this text
   // is authenticated plaintext: the message must not carry it. Same for the TypeError of `null`.
-  let parsed: { title?: unknown; body?: unknown; url?: unknown; cmd?: unknown; ask?: unknown; answer?: unknown; files?: unknown; keys?: unknown; ifPrompt?: unknown; schedule?: unknown; context?: unknown };
+  let parsed: { from?: unknown; title?: unknown; body?: unknown; url?: unknown; cmd?: unknown; ask?: unknown; answer?: unknown; files?: unknown; keys?: unknown; ifPrompt?: unknown; schedule?: unknown; context?: unknown };
   try {
     parsed = JSON.parse(new TextDecoder().decode(plaintext)) as typeof parsed;
   } catch {
@@ -698,7 +703,7 @@ export const decryptPushBodyForDevice = async (
   const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
   const plainObject = (v: unknown): Record<string, unknown> | undefined =>
     typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
-  return { title: str(parsed.title), body: str(parsed.body), url: str(parsed.url), cmd: commandLabel(parsed.cmd), ask: askLabel(parsed.ask), answer: answerLabel(parsed.answer), files: fileMetas(parsed.files), keys: sealedKeys(parsed.keys), ifPrompt: str(parsed.ifPrompt), schedule: plainObject(parsed.schedule), context: askContext(parsed.context) };
+  return { title: str(parsed.title), body: str(parsed.body), url: str(parsed.url), cmd: commandLabel(parsed.cmd), ask: askLabel(parsed.ask), answer: answerLabel(parsed.answer), files: fileMetas(parsed.files), keys: sealedKeys(parsed.keys), ifPrompt: str(parsed.ifPrompt), schedule: plainObject(parsed.schedule), context: askContext(parsed.context), from: str(parsed.from) };
 };
 
 // ─── Envelope v2 (live path) ───

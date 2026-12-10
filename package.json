@@ -83,7 +83,7 @@
     "registry": "https://registry.npmjs.org/"
   },
   "dependencies": {
-    "@hwip/mcp-server": "^0.1.0",
+    "@hwip/mcp-server": "^0.1.10",
     "@inquirer/prompts": "^8.4.3",
     "https-proxy-agent": "^7.0.6",
     "jsonc-parser": "^3.3.1",

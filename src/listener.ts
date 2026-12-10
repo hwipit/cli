@@ -92,9 +92,11 @@ import { stopBackgroundTask, type StopOutcome } from './background-tasks-stop.js
 import { projectTranscriptEntries, type TranscriptSource } from './transcript-tail.js';
 import {
     installService,
+    LOAD_ADVICE,
     restartService,
     SERVICE_LABEL,
     serviceInstalled,
+    serviceLoaded,
     serviceStatus,
     stopService,
     uninstallService,
@@ -7291,6 +7293,7 @@ const handleListenerLifecycle = async (restart: boolean): Promise<number> => {
         const result = restart ? restartService() : stopService();
         if (!result.ok) {
             console.error(`hwip listener: ${result.reason}`);
+            if (restart && !serviceLoaded()) console.error(`hwip listener: ${LOAD_ADVICE}`);
             return 1;
         }
         for (const note of result.notes) console.log(`hwip listener: ${note}`);

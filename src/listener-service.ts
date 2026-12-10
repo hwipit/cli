@@ -741,6 +741,8 @@ export interface ServiceProbe {
     readonly tmuxOnPath: (pathEnv: string) => boolean;
     /** Is the service manager actually running the job right now? */
     readonly loaded: () => boolean;
+    /** Does the manager hold a job that is not running because it keeps failing? systemd only. */
+    readonly failing?: () => boolean;
 }
 
 const pathHasTmux = (pathEnv: string): boolean =>
@@ -754,21 +756,40 @@ const jobIsLoaded = (): boolean => {
 
 export const defaultServiceProbe: ServiceProbe = { tmuxOnPath: pathHasTmux, loaded: jobIsLoaded };
 
-/** `is-active` exits 0 when the unit is running (systemctl(1)). */
+/** A manager that does not answer reads as no state. */
+const unitActiveState = (): string => {
+    try {
+        return String(execFileSync('systemctl', ['--user', 'show', '--property=ActiveState', '--value', SERVICE_UNIT], {
+            stdio: ['ignore', 'pipe', 'ignore'],
+            timeout: SYSTEMCTL_TIMEOUT_MS,
+        })).trim();
+    } catch {
+        return '';
+    }
+};
+
+/** `is-active` exits 0 when the unit is running (systemctl(1)). A crashing unit mostly sits in `activating` between
+ *  restarts (`Restart=on-failure`, 30 s apart), and in `failed` once systemd gives up. */
 export const systemdServiceProbe: ServiceProbe = {
     tmuxOnPath: pathHasTmux,
     loaded: () => runSystemctl(['is-active', '--quiet', SERVICE_UNIT]).ok,
+    failing: () => ['activating', 'failed'].includes(unitActiveState()),
 };
 
 /**
  * The one judgement of whether the service manager holds the service: launchd has the job loaded,
- * systemd has the unit running. When it does not, the advice is `--install-service`, which loads
+ * systemd has the unit running or failing (`--restart` is the advice for a failing one). When it does not, the advice is `--install-service`, which loads
  * and starts it: launchd cannot kickstart an unloaded job, and a stopped systemd unit gets the same
  * advice though `--restart` would start it. A manager that cannot be asked (root without the user's systemd bus) reads as
  * not loaded: registering is safe either way. Goes by platform, as {@link serviceInstalled} does.
  */
-export const serviceLoaded = (platform: NodeJS.Platform = process.platform): boolean =>
-    (platform === 'linux' ? systemdServiceProbe : defaultServiceProbe).loaded();
+export const serviceLoaded = (platform: NodeJS.Platform = process.platform): boolean => {
+    const probe = platform === 'linux' ? systemdServiceProbe : defaultServiceProbe;
+    return probe.loaded() || probe.failing?.() === true;
+};
+
+/** What to say after a restart the manager refused for a service it does not hold. */
+export const LOAD_ADVICE = 'The service is not loaded — load and start it: hwip listener --install-service';
 
 /**
  * Why this exists: every way the service breaks leaves it looking installed.
@@ -831,6 +852,8 @@ export const serviceHealthChecks = (
         status.manager === 'systemd'
             ? probe.loaded()
                 ? { label: 'systemd is running the unit', state: 'pass' }
+                : probe.failing?.()
+                ? { label: `the unit keeps failing — fix the cause (log: ${LISTENER_LOG_FILE}), then: hwip listener --restart`, state: 'warn' }
                 : { label: 'registered but systemd is not running it — start it: hwip listener --install-service', state: 'warn', unloaded: true }
             : probe.loaded()
                 ? { label: 'launchd is running the job', state: 'pass' }

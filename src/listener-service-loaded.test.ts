@@ -4,19 +4,22 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const calls: string[][] = [];
 let held = true;
+let activeState = 'inactive';
 vi.mock('child_process', () => ({
     execFileSync: (program: string, args: string[]) => {
         calls.push([program, ...args]);
+        if (args.includes('show')) return `${activeState}\n`;
         if (!held) throw Object.assign(new Error('exit 113'), { stderr: Buffer.from('Could not find service') });
         return '';
     },
 }));
 
-const { serviceLoaded } = await import('./listener-service.js');
+const { serviceHealthChecks, serviceLoaded } = await import('./listener-service.js');
 
 afterEach(() => {
     calls.length = 0;
     held = true;
+    activeState = 'inactive';
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
 });
@@ -42,5 +45,26 @@ describe('serviceLoaded', () => {
         held = false;
         expect(serviceLoaded('linux')).toBe(false);
         expect(calls[0]).toEqual(['systemctl', '--user', 'is-active', '--quiet', 'app.hwip.listener.service']);
+    });
+});
+
+describe('a systemd unit that keeps failing', () => {
+    const rows = () => serviceHealthChecks({
+        manager: 'systemd', supported: true, installed: true, label: 'app.hwip.listener.service',
+        plistPath: '/tmp/app.hwip.listener.service', nodePath: null, cliPath: null, pathEnv: null, langEnv: null, missing: [],
+    });
+
+    it.each(['failed', 'activating'])('is held, not unloaded, when %s', (state) => {
+        held = false;
+        activeState = state;
+        expect(serviceLoaded('linux')).toBe(true);
+        expect(rows().at(-1)).toMatchObject({ label: expect.stringContaining('hwip listener --restart'), state: 'warn' });
+        expect(rows().some((row) => row.unloaded)).toBe(false);
+    });
+
+    it('is not held when only stopped', () => {
+        held = false;
+        expect(serviceLoaded('linux')).toBe(false);
+        expect(rows().at(-1)).toMatchObject({ unloaded: true });
     });
 });

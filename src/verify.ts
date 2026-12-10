@@ -321,15 +321,18 @@ export const handleVerify = async (args: Record<string, string | boolean>): Prom
     // the daemon's own startup guard.
     const pidOnRecord = runningListenerPid();
     const listenerPid = pidOnRecord !== null && isListenerPid(pidOnRecord) ? pidOnRecord : null;
+    const serviceRows = serviceHealthChecks(serviceStatus());
+    // A service the manager does not hold can only be loaded again: `hwip cc` and `--restart` cannot kickstart it.
+    const unloaded = serviceRows.some((row) => row.unloaded);
+    const startAdvice = unloaded ? 'load and start the service: hwip listener --install-service' : '`hwip cc` starts it';
     record(listenerPid !== null
         ? `listener running (pid ${listenerPid})`
-        : `listener not running — the phone cannot reach agent sessions; \`hwip cc\` starts it (log: ${LISTENER_LOG_FILE})`,
+        : `listener not running — the phone cannot reach agent sessions; ${startAdvice} (log: ${LISTENER_LOG_FILE})`,
         listenerPid !== null ? 'pass' : 'warn');
 
     // ── Login-time service ───────────────────────────────────────
     // Optional, so a missing one is a warning. A broken one is not: every way
     // it breaks still looks installed from the outside.
-    const serviceRows = serviceHealthChecks(serviceStatus());
     if (serviceRows.length > 0) {
         section('Login-time service');
         for (const row of serviceRows) record(row.label, row.state);
@@ -367,8 +370,7 @@ export const handleVerify = async (args: Record<string, string | boolean>): Prom
         // looks exactly like the config not being read at all.
         const live = liveListenerWsUrl();
         if (live && live !== ws.url) {
-            // A service the manager does not hold cannot be restarted, only loaded again.
-            const action = serviceRows.some((row) => row.unloaded) ? 'load and start the service: hwip listener --install-service' : 'restart it: hwip listener --restart';
+            const action = unloaded ? 'load and start the service: hwip listener --install-service' : 'restart it: hwip listener --restart';
             record(`the running listener is on ${live}, not the resolved URL — ${action}`, 'warn');
         }
     }

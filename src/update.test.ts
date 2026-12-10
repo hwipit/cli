@@ -45,14 +45,23 @@ describe('hwip update', () => {
     });
 
     it('registers a service again when it starts another build', async () => {
-        await runUpdate({}, deps({ service: () => ({ cliPath: npm.real }) }));
+        await runUpdate({}, deps({ service: () => ({ cliPath: npm.real, loaded: true }) }));
         expect(ran[1]).toEqual(restart);
         ran = [];
-        await runUpdate({}, deps({ service: () => ({ cliPath: '/other/cli.js' }), listening: () => false }));
+        await runUpdate({}, deps({ service: () => ({ cliPath: '/other/cli.js', loaded: true }), listening: () => false }));
         expect(ran[1]).toEqual([process.execPath, npm.real, 'listener', '--install-service']);
         ran = [];
-        await runUpdate({}, deps({ installs: () => [brew], service: () => ({ cliPath: brew.real }) }));
+        await runUpdate({}, deps({ installs: () => [brew], service: () => ({ cliPath: brew.real, loaded: true }) }));
         expect(ran[1]).toEqual(['/b/bin/hwip', 'listener', '--install-service']);
+    });
+
+    it('loads and starts a service the manager does not hold instead of restarting it', async () => {
+        const unloaded = () => ({ cliPath: npm.real, loaded: false });
+        const register = [process.execPath, npm.real, 'listener', '--install-service'];
+        await runUpdate({}, deps({ service: unloaded, listening: () => false }));
+        expect(ran).toEqual([install, register]);
+        await runUpdate({}, deps({ sudo: () => true, service: unloaded, listening: () => false }));
+        expect(out.join('\n')).toContain(`without sudo: ${register.join(' ')}`);
     });
 
     it('starts no listener on a computer that had none', async () => {
@@ -64,7 +73,7 @@ describe('hwip update', () => {
         expect(await runUpdate({}, deps({ sudo: () => true }))).toBe(0);
         expect(ran).toEqual([install]);
         expect(out.join('\n')).toContain(`without sudo: ${restart.join(' ')}`);
-        await runUpdate({}, deps({ sudo: () => true, service: () => ({ cliPath: '/other/cli.js' }), listening: () => false }));
+        await runUpdate({}, deps({ sudo: () => true, service: () => ({ cliPath: '/other/cli.js', loaded: true }), listening: () => false }));
         expect(out.join('\n')).toContain(`${npm.real} listener --install-service`);
         expect(ran).toEqual([install, install]);
     });
@@ -80,9 +89,9 @@ describe('hwip update', () => {
         expect(out.join('\n')).toContain(`run: ${restart.join(' ')}`);
     });
 
-    it('registers an unloaded service again when its restart fails', async () => {
+    it('registers a service again when its restart fails', async () => {
         const code = await runUpdate({}, deps({
-            service: () => ({ cliPath: npm.real }),
+            service: () => ({ cliPath: npm.real, loaded: true }),
             run: (c, a) => { ran.push([c, ...a]); return a.includes('--restart') ? 1 : 0; },
         }));
         expect(code).toBe(0);
@@ -91,7 +100,7 @@ describe('hwip update', () => {
 
     it('says to register the service when neither restart nor registering worked', async () => {
         const code = await runUpdate({}, deps({
-            service: () => ({ cliPath: npm.real }),
+            service: () => ({ cliPath: npm.real, loaded: true }),
             run: (c) => (c === '/p/bin/npm' ? 0 : 1),
         }));
         expect(code).toBe(1);

@@ -227,7 +227,7 @@ export const collectStatus = async (deps: StatusDeps): Promise<HealthCheck[]> =>
     const listener = deps.listener();
     const rows = deps.serviceRows();
     // A service that is down (a listener started by hand may still run) cannot be kickstarted either.
-    const down = rows.some((row) => row.state !== 'pass' && row.label.includes('not running'));
+    const down = rows.some((row) => row.unloaded);
     const restart = deps.serviceElsewhere() || down ? REGISTER : RESTART;
     // With a service installed and nothing running, launchd may have it unloaded: only registering starts that.
     checks.push(listenerCheck(listener, deps.version, restart, rows.length ? REGISTER : restart), ...serviceCheck(rows));

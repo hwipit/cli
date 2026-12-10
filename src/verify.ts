@@ -367,7 +367,9 @@ export const handleVerify = async (args: Record<string, string | boolean>): Prom
         // looks exactly like the config not being read at all.
         const live = liveListenerWsUrl();
         if (live && live !== ws.url) {
-            record(`the running listener is on ${live}, not the resolved URL — restart it: hwip listener --restart`, 'warn');
+            // A service the manager does not hold cannot be restarted, only loaded again.
+            const action = serviceRows.some((row) => row.unloaded) ? 'load and start the service: hwip listener --install-service' : 'restart it: hwip listener --restart';
+            record(`the running listener is on ${live}, not the resolved URL — ${action}`, 'warn');
         }
     }
 

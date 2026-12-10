@@ -29,7 +29,7 @@ import {
     stopListener,
     type ListenerStart,
 } from './listener-process.js';
-import { restartService, serviceInstalled, serviceStatus } from './listener-service.js';
+import { restartService, serviceInstalled, serviceLoaded, serviceStatus } from './listener-service.js';
 import type { RemoteAgent } from './remote-agents.js';
 import { recallSession } from './session-registry.js';
 import { ensureWorktree } from './worktree.js';
@@ -513,6 +513,8 @@ export const ensureListenerRunning = async (launchedByListener: boolean = takeLi
         const result = restartService();
         if (!result.ok) {
             console.error(`hwip: could not start the listener service — ${result.reason}`);
+            // Not registered for it here: `hwip listener --stop` unloads on purpose.
+            if (!serviceLoaded()) console.error('      The service is not loaded — load and start it: hwip listener --install-service');
             return;
         }
         if (reportFailedStart(await awaitServiceListener(logOffset, pid))) return;

@@ -143,7 +143,7 @@ describe('hwip status checks', () => {
         const fix = async (over: Partial<StatusDeps>, id: string) =>
             (await collectStatus(deps(over))).find((c) => c.id === id)?.fix;
         const stale = () => ({ pid: 1, version: '1.0.0' });
-        const rows = () => [{ label: 'registered but launchd is not running it', state: 'warn' as const }];
+        const rows = () => [{ label: 'registered but launchd is not running it', state: 'warn' as const, unloaded: true as const }];
         expect(await fix({ serviceRows: rows }, 'service')).toBe('hwip listener --install-service');
         // A listener started by hand beside an unloaded service.
         expect(await fix({ serviceRows: rows, listener: stale }, 'listener')).toBe('hwip listener --install-service');

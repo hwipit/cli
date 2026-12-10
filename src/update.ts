@@ -8,7 +8,7 @@ import { fetchLatest, isNewer } from './check-update.js';
 import { VERSION } from './config.js';
 import { findInstalls, type Install } from './installs.js';
 import { isListenerPid, runningListenerPid } from './listener-process.js';
-import { serviceStatus } from './listener-service.js';
+import { serviceLoaded, serviceStatus } from './listener-service.js';
 
 export interface UpdateDeps {
     version: string;
@@ -19,8 +19,8 @@ export interface UpdateDeps {
     run: (command: string, args: string[]) => number;
     /** A listener runs on its own (no login-time service). */
     listening: () => boolean;
-    /** The installed login-time service and the CLI it starts, or null. */
-    service: () => { cliPath: string | null } | null;
+    /** The installed login-time service, the CLI it starts and whether the manager holds it, or null. */
+    service: () => { cliPath: string | null; loaded: boolean } | null;
     /** Run through `sudo`: what this process starts would be root's. */
     sudo: () => boolean;
 }
@@ -41,7 +41,7 @@ const updateDeps = (): UpdateDeps => ({
     },
     service: () => {
         const status = serviceStatus();
-        return status.installed ? { cliPath: status.cliPath } : null;
+        return status.installed ? { cliPath: status.cliPath, loaded: serviceLoaded() } : null;
     },
     sudo: () => process.getuid?.() === 0 && !!process.env.SUDO_UID,
 });
@@ -103,8 +103,9 @@ export const runUpdate = async (args: Record<string, string | boolean>, deps: Up
     // Asked after the install: the listener that runs now is the one still on the old build.
     const service = deps.service();
     // A restart re-runs the paths the service file holds: another install's, or a Cellar version now gone,
-    // would bring the old build back. Registering again points it at this one.
-    const action = service && service.cliPath !== plan.servicePath ? '--install-service' : '--restart';
+    // would bring the old build back. Registering again points it at this one, and is also what loads and
+    // starts one the manager does not hold, which `--restart` cannot.
+    const action = service && (service.cliPath !== plan.servicePath || !service.loaded) ? '--install-service' : '--restart';
     // A listener started from here would run what the phone sends as root. Said even when none was found:
     // sudo may have swapped HOME, and then this sees root's files, not the user's.
     if (deps.sudo()) {
@@ -113,7 +114,7 @@ export const runUpdate = async (args: Record<string, string | boolean>, deps: Up
     }
     if (!service && !deps.listening()) return 0;
     const [restarter, ...restartArgs] = [...plan.cli, 'listener', action];
-    // `--restart` cannot start a service launchd has unloaded; registering it again does.
+    // The state is read once: a restart that fails all the same is registered again.
     const restarted = deps.run(restarter, restartArgs) === 0
         || (!!service && action === '--restart' && deps.run(restarter, [...restartArgs.slice(0, -1), '--install-service']) === 0);
     if (!restarted) {

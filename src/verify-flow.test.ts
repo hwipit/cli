@@ -14,18 +14,19 @@ vi.mock('./hwip-hook.js', () => ({
         list = api.list;
     },
 }));
-const host = vi.hoisted(() => ({ missing: new Set<string>(), listenerPid: null as number | null, foreign: false }));
+const host = vi.hoisted(() => ({ missing: new Set<string>(), listenerPid: null as number | null, foreign: false,
+    wsUrl: null as string | null, rows: [] as Array<{ label: string; state: string; unloaded?: boolean }> }));
 
 vi.mock('./agents.js', () => ({
     detectAgents: () => [],
     resolveCommand: (bin: string) => (host.missing.has(bin) ? null : `/usr/bin/${bin}`),
 }));
-vi.mock('./listener-service.js', () => ({ serviceHealthChecks: () => [], serviceStatus: () => ({}) }));
+vi.mock('./listener-service.js', () => ({ serviceHealthChecks: () => host.rows, serviceStatus: () => ({}) }));
 vi.mock('./listener-process.js', () => ({
     LISTENER_LOG_FILE: '/nonexistent/listener.log',
     runningListenerPid: () => host.listenerPid,
     isListenerPid: () => !host.foreign,
-    runningListenerWsUrl: () => null,
+    runningListenerWsUrl: () => host.wsUrl,
 }));
 
 let home: string;
@@ -44,6 +45,8 @@ beforeEach(() => {
     host.missing = new Set();
     host.listenerPid = null;
     host.foreign = false;
+    host.wsUrl = null;
+    host.rows = [];
     api.list.mockReset().mockResolvedValue({ pushes: [], hasMore: false });
     logs = [];
     vi.spyOn(console, 'log').mockImplementation((...a) => { logs.push(a.join(' ')); });
@@ -294,5 +297,24 @@ describe('hwip verify and auto session names in codex', () => {
         const checks = JSON.parse(logs.pop() as string).checks;
 
         expect(checks).toContainEqual({ section: 'MCP registrations', label: 'Codex CLI: auto session names off — Re-run: hwip install', state: 'warn' });
+    });
+});
+
+describe('hwip verify with a listener on another socket', () => {
+    const advice = async (): Promise<string> => {
+        host.listenerPid = 4242;
+        host.wsUrl = 'wss://elsewhere.example/ws';
+        await verify({ json: true });
+        const report = JSON.parse(logs[0]);
+        return report.checks.find((c: { label: string }) => c.label.startsWith('the running listener is on')).label;
+    };
+
+    it('says to restart it', async () => {
+        expect(await advice()).toMatch(/restart it: hwip listener --restart$/);
+    });
+
+    it('says to load and start a service the manager does not hold, which --restart cannot', async () => {
+        host.rows = [{ label: 'registered but launchd is not running it', state: 'warn', unloaded: true }];
+        expect(await advice()).toMatch(/load and start the service: hwip listener --install-service$/);
     });
 });

@@ -603,7 +603,11 @@ export const handleWatchPr = async (args: Record<string, string | boolean>): Pro
                 return login;
             },
             notify: async (note) => {
-                await hook.notify({ ...note, type: 'link', ...session });
+                // `hook`, not `link`: the app holds a sealed note, link, clipboard or file in the Me thread to its
+                // sender device's listed key, and an API-key sender (`api_…`) has none, so a `link` arrived
+                // locked as "unverified" whenever no agent session was attached. A hook push is the
+                // computer's own report and is outside that check; the URL still shows on it.
+                await hook.notify({ ...note, type: 'hook', ...session });
             },
             send,
             state: (url) => fileState(join(stateDir(), 'watch-pr'), url),

@@ -170,6 +170,18 @@ describe('parseBlockedDialog — shape', () => {
         expect(p.options[1]!.persistent).toBeUndefined();
     });
 
+    // An invisible character inside the wording must not hide the grant; the label keeps it as the screen drew it.
+    it.each([
+        'Yes, allow al\u{200B}ways',
+        'Yes, and don’t a\u{200B}sk again for: rtk ls *',
+        'Yes, for this ses\u{AD}sion',
+        'Yes, and never\u{2060} ask again',
+    ])('marks %j as a standing grant despite a format character', (label) => {
+        const p = parseBlockedDialog(bashDialog(['ls'], 1, ['Yes', label, 'No']), 'claude')!;
+        expect(p.options.map((o) => o.persistent === true)).toEqual([false, true, false]);
+        expect(p.options[1]!.label).toBe(label);
+    });
+
     it('reads the standing grant off a whole Edit screen too', () => {
         const edit = pane('claude-blocked-edit.txt').replace(
             'Yes, and allow Claude to edit files in its ~/.claude folder for this session',

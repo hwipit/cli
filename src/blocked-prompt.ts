@@ -98,6 +98,7 @@ const OPTION = /^\s*([❯>])?\s*(\d{1,2})\.\s+(\S.*)$/;
 const FOOTER = /^\s*(esc to cancel|enter to select)/i;
 // A choice that grants more than this one request: "don't ask again", "always allow", "allow all edits during this
 // session", "… for this session". Wider on purpose — a miss lets the app skip its extra confirmation.
+// Tested against the label without format characters (\p{Cf}: zero-width space, soft hyphen), which would split a word.
 const PERSISTENT = /don.?t ask again|never ask|always|allow all|this session|from now on|auto mode/i;
 
 /** The character the highlight is drawn with. A pane without it is not a dialog this module can answer. */
@@ -671,7 +672,7 @@ export const assemble = (d: {
             n: o.n,
             label: cut(o.label, MAX_LABEL_CHARS),
             keys: keys(selected, i),
-            ...(PERSISTENT.test(o.label) ? { persistent: true as const } : {}),
+            ...(PERSISTENT.test(o.label.replace(/\p{Cf}/gu, '')) ? { persistent: true as const } : {}),
         })),
     };
     if (d.subtitle) prompt.subtitle = cut(d.subtitle, MAX_LABEL_CHARS);

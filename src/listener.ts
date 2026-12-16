@@ -128,6 +128,7 @@ import { downloadsDir, resolveDownloadPath, safeFileName, sweepStaleParts } from
 import { useHttp1Transport, webSocketProxyOptions } from './http-failure.js';
 import { notifyDesktop, type DesktopNotification } from './desktop-notify.js';
 import { createWorktreeCleanup } from './listener-worktree-cleanup.js';
+import { createHerdrReporter } from './herdr-report.js';
 import { tmuxRun } from './worktree.js';
 import { fitAttachmentName } from './attachment-name.js';
 import { chunkOf, createFileDecryptStream, DOWNLOAD_MAX_BYTES, GCM_TAG_BYTES, saveStream, withIdleTimeout } from './file-crypto.js';
@@ -5317,6 +5318,10 @@ let inventoryOffload: InventoryOffload | null = null;
  */
 const publishedTmuxNames = new Map<string, string>();
 
+// Module-level like the map above: a reconnect must neither resend every state
+// nor lose the sessions it has to release.
+const reportHerdrStates = createHerdrReporter();
+
 export const syncTmuxAgentNames = (sessions: ReadonlyArray<AgentSession>): void => {
     const liveKeys = new Set<string>();
     for (const s of sessions) {
@@ -6937,6 +6942,7 @@ export const streamSession = (wsUrl: string, apiKey: string): StreamHandle => {
             // Let the user's own status bar say what the phone says. Change-gated
             // internally, so an unchanged sweep spawns nothing.
             syncTmuxAgentNames(sessions);
+            reportHerdrStates(sessions);
             // Watch hits are one-shot events — they go out on every poll,
             // independent of the sessions-report gate below.
             // (§S5 v2): probe watched panes and report hits; the server

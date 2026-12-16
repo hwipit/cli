@@ -423,8 +423,13 @@ block here.
    every report and send the agent's `working` / `idle` / `blocked` state to
    that pane: Claude Code through the hwip plugin's `hwip-herdr.sh` hook
    (plugin 0.20.0+) as `hwip cc`, pi through the hwip pi extension as
-   `hwip pi`. herdr's own pi extension reads the pane from its env, which
-   tmux does not pass, so it stays silent in a wrapped session. Headless runs (`claude -p`, `pi -p`,
+   `hwip pi`, and Codex through the listener as `hwip codex`, from the
+   screen reads that drive the phone. herdr's own pi extension reads the pane
+   from its env, which tmux does not pass, so it stays silent in a wrapped
+   session. Its Codex integration is not handed the pane: the session it
+   reports binds the pane, and herdr then ignores the listener (herdr 0.9.3).
+   A Codex session started by an older CLI keeps that binding until it
+   restarts. Headless runs (`claude -p`, `pi -p`,
    RPC) started from a shell in a wrapped pane inherit its `TMUX_PANE` and
    never report.
 

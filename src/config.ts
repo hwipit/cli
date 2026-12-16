@@ -83,11 +83,17 @@ export const HERDR_ENV_VARS = [
   'HERDR_STARTUP_CWD',
 ] as const;
 /**
- * Agent kinds hwip reports to herdr itself (`HERDR_SESSION_OPTIONS`). herdr's native
- * integration must stay silent for them: a second report on the pane replaces hwip's
- * label, and its release drops both (measured on herdr 0.9.3).
+ * Agent kinds with no hook to report to herdr, whose state the listener reports from
+ * its screen reads instead (herdr-report.ts).
  */
-export const HERDR_SELF_REPORTING_KINDS: ReadonlySet<string> = new Set(['claude', 'pi']);
+export const HERDR_LISTENER_REPORTED_KINDS: ReadonlySet<string> = new Set(['codex']);
+/**
+ * Agent kinds hwip reports to herdr itself (`HERDR_SESSION_OPTIONS`): Claude Code and
+ * pi from their own hooks, the rest from the listener. herdr's native integration must
+ * stay silent for them: a second report on the pane replaces hwip's label, and its
+ * release drops both (measured on herdr 0.9.3).
+ */
+export const HERDR_SELF_REPORTING_KINDS: ReadonlySet<string> = new Set(['claude', 'pi', ...HERDR_LISTENER_REPORTED_KINDS]);
 /**
  * Set by `hwip sh` on the session it opens, to that session's own name. The
  * one exception to the listener's shell-pane refusal. Only a process on this

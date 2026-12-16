@@ -396,31 +396,32 @@ describe('herdrEnvArgs', () => {
     const blank = env(Object.fromEntries(Object.keys(herdr).map((k) => [k, ''])));
 
     it('hands the attaching herdr pane to an agent herdr reports natively', () => {
-        expect(herdrEnvArgs('codex', herdr, 'tmux 3.5a')).toEqual(env(herdr));
+        expect(herdrEnvArgs('opencode', herdr, 'tmux 3.5a')).toEqual(env(herdr));
     });
 
     // hwip reports these itself; a second source on the same pane replaces hwip's label,
-    // and its release drops both (measured, herdr 0.9.3).
+    // and its release drops both (measured, herdr 0.9.3). Codex: the listener reports it.
     it('blanks the pane for an agent hwip reports itself', () => {
         expect(herdrEnvArgs('claude', herdr, 'tmux 3.5a')).toEqual(blank);
         expect(herdrEnvArgs('pi', herdr, 'tmux 3.5a')).toEqual(blank);
+        expect(herdrEnvArgs('codex', herdr, 'tmux 3.5a')).toEqual(blank);
     });
 
     it('blanks the pane outside herdr', () => {
-        expect(herdrEnvArgs('codex', {}, 'tmux 3.5a')).toEqual(blank);
-        expect(herdrEnvArgs('codex', { ...herdr, HERDR_ENV: '0' }, 'tmux 3.5a')).toEqual(blank);
+        expect(herdrEnvArgs('opencode', {}, 'tmux 3.5a')).toEqual(blank);
+        expect(herdrEnvArgs('opencode', { ...herdr, HERDR_ENV: '0' }, 'tmux 3.5a')).toEqual(blank);
     });
 
     it('passes nothing to a tmux older than 3.2, which has no new-session -e', () => {
-        expect(herdrEnvArgs('codex', herdr, 'tmux 3.1c')).toEqual([]);
-        expect(herdrEnvArgs('codex', herdr, 'tmux 2.9a')).toEqual([]);
-        expect(herdrEnvArgs('codex', herdr, '')).toEqual([]);
+        expect(herdrEnvArgs('opencode', herdr, 'tmux 3.1c')).toEqual([]);
+        expect(herdrEnvArgs('opencode', herdr, 'tmux 2.9a')).toEqual([]);
+        expect(herdrEnvArgs('opencode', herdr, '')).toEqual([]);
     });
 
     it('reads development builds as new enough', () => {
-        expect(herdrEnvArgs('codex', herdr, 'tmux next-3.7')).toEqual(env(herdr));
-        expect(herdrEnvArgs('codex', herdr, 'tmux master')).toEqual(env(herdr));
-        expect(herdrEnvArgs('codex', herdr, 'tmux 3.10')).toEqual(env(herdr));
+        expect(herdrEnvArgs('opencode', herdr, 'tmux next-3.7')).toEqual(env(herdr));
+        expect(herdrEnvArgs('opencode', herdr, 'tmux master')).toEqual(env(herdr));
+        expect(herdrEnvArgs('opencode', herdr, 'tmux 3.10')).toEqual(env(herdr));
     });
 
     // Right before the shell command: tmux reads flags only up to it.

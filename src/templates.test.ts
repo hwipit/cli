@@ -2,18 +2,17 @@
  * Hook-driven agents and the quiet default.
  *
  * Every agent below installs the same completion command (`notifyCmd()` in
- * templates.ts). Those hooks supply no turn counts and no Push Signal marker,
- * so under the quiet default the gate could never let them push — Hwip would install cleanly and
- * then do nothing, forever, with no error anywhere. `--pushmode-default normal`
- * keeps them on the normal heuristic until the user sets a dial of their own.
+ * templates.ts). Those hooks supply no Push Signal marker, so under the quiet
+ * default they push only when the user is away — the same as Claude Code. None
+ * of them may name a push mode of its own: `--pushmode-default normal` used to
+ * push on every turn while the user was typing at the terminal.
  *
- * The flag name comes from gate.ts so the writer here and the reader in cli.ts
- * cannot drift; a typo in either would be exactly the silent regression this
- * file exists to prevent.
+ * The count flag names come from gate.ts so the writer here and the reader in
+ * cli.ts cannot drift.
  */
 import { transformSync } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NONREADONLY_COUNT_FLAG, PUSHMODE_DEFAULT_FLAG, TOOL_COUNT_FLAG } from './gate.js';
+import { NONREADONLY_COUNT_FLAG, TOOL_COUNT_FLAG } from './gate.js';
 import { REMOTE_HOOK_AGENTS } from './remote-hook.js';
 import * as templates from './templates.js';
 
@@ -45,13 +44,13 @@ describe('templates.ts: completion hooks survive the quiet default', () => {
     });
 
     for (const [name, config] of HOOK_CONFIGS) {
-        it(`${name} names a push-mode default on every gated notify`, () => {
+        it(`${name} leaves the push mode to the user's dial on every gated notify`, () => {
             // Per-command, not per-config: a config that grew a second notify
-            // command with the flag on only one of them would still be broken.
+            // command with the flag on one of them would still be broken.
             const notifyCommands = commandsOf(config).filter((c) => c.includes('--auto'));
             expect(notifyCommands.length).toBeGreaterThan(0);
             for (const command of notifyCommands) {
-                expect(command).toContain(`--${PUSHMODE_DEFAULT_FLAG} normal`);
+                expect(command).not.toContain('--pushmode-default');
                 // Turn counts belong to the drop-in artifacts alone. A JSON
                 // config sees no per-tool events, so `notifyCmd(TURN_FACT_FLAGS)`
                 // here would ship the literal text `${tools}` to the shell.
@@ -76,9 +75,10 @@ describe('templates.ts: drop-in artifacts survive the quiet default', () => {
     });
 
     for (const [name, source] of ARTIFACT_SOURCES) {
-        it(`${name} embeds the gated notify with a push-mode default`, () => {
+        it(`${name} embeds the gated notify without a push-mode default`, () => {
             expect(source).toContain('command -v hwip');
-            expect(source).toContain(`--${PUSHMODE_DEFAULT_FLAG} normal`);
+            expect(source).toContain('--auto');
+            expect(source).not.toContain('--pushmode-default');
         });
 
         it(`${name} types its handlers against the host agent's own package`, () => {

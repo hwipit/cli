@@ -7,8 +7,8 @@ import { asksForUsage, badFlagValue, flagOn, parseCliArgv, unknownFlags } from '
 import type { SessionLiveness } from './session-registry.js';
 import { detectProjectDir, keyIsFromFile, loadConfig, resolveBaseUrl, resolvedEnv, TRUST_FILE, VERSION } from './config.js';
 import {
-  autoPushMode, decidePush, GATE_DEFAULTS, isMuted, NONREADONLY_COUNT_FLAG, normalizeMarker,
-  PUSHMODE_DEFAULT_FLAG, TOOL_COUNT_FLAG,
+  decidePush, GATE_DEFAULTS, isMuted, NONREADONLY_COUNT_FLAG, normalizeMarker,
+  readPushMode, TOOL_COUNT_FLAG,
 } from './gate.js';
 import { awayForGate } from './presence.js';
 import { showKeyChanges } from './key-changes.js';
@@ -484,12 +484,12 @@ const handleNotify = async (args: Record<string, string | boolean>): Promise<num
   // GATE_DEFAULTS ("assume real work") so dumb hooks keep their historical
   // always-push behavior in normal mode, while the /hwip-mode quiet | /hwip-mode loud
   // dial now works for every hook-driven agent. Gated-out → silent success.
-  // With no dial the mode falls back to --pushmode-default, then to quiet.
-  // Quiet still pushes when the user has left the terminal (presence.ts).
+  // With no dial the mode is quiet for every agent, as it is for Claude Code:
+  // it pushes only when the user has left the terminal (presence.ts).
   const isAuto = flagOn(args, 'auto');
   if (isAuto) {
     const marker = normalizeMarker(typeof args.marker === 'string' ? args.marker : undefined);
-    const pushMode = autoPushMode(projectDir, args[PUSHMODE_DEFAULT_FLAG]);
+    const pushMode = readPushMode(projectDir);
     const verdict = decidePush({
       toolCount: gateCount(args[TOOL_COUNT_FLAG], GATE_DEFAULTS.toolCount),
       nonReadonlyCount: gateCount(args[NONREADONLY_COUNT_FLAG], GATE_DEFAULTS.nonReadonlyCount),

@@ -52,11 +52,10 @@ export interface GateVerdict {
  * fires — preserving the historical always-push behavior of the dumb
  * hooks — while quiet/loud now work everywhere.
  *
- * These defaults cannot rescue a quiet dial: quiet only lets a `high` marker
+ * These defaults do not lift a quiet dial: quiet only lets a `high` marker
  * or an away user (presence.ts) through, and a hook with no turn facts has no
- * marker either. That is why the installed templates pass `--pushmode-default
- * normal` (see templates.ts) — for them quiet is not a lower volume, it is
- * silence while the user is at the terminal.
+ * marker either. So under the quiet default those agents push only when the
+ * user is away — the same as Claude Code (see templates.ts).
  */
 export const GATE_DEFAULTS = {
   toolCount: 2,
@@ -301,16 +300,9 @@ export const isMuted = (dir: string): boolean => {
 export const PUSHMODE_DEFAULT: GatePushMode = 'quiet';
 
 /**
- * `notify` flag naming the push mode to assume when the project has no dial.
- * Written by templates.ts into every hook-driven agent's completion hook and
- * read back in cli.ts — shared so the two can never drift apart.
- */
-export const PUSHMODE_DEFAULT_FLAG = 'pushmode-default';
-
-/**
  * `notify` flags carrying the turn's tool counts. Only the drop-in artifacts
  * (pi extension, opencode plugin) can supply them — they are the only installed
- * hooks that see per-tool events. Shared for the same reason as the flag above:
+ * hooks that see per-tool events. Shared so the writer and reader cannot drift:
  * templates.ts writes them, cli.ts reads them, and a rename on one side alone
  * would send `gateCount` back to GATE_DEFAULTS with nothing to show for it.
  */
@@ -322,8 +314,7 @@ export const NONREADONLY_COUNT_FLAG = 'nonreadonly';
  *
  * Three failure shapes, three answers — "no dial" is the only one that gets
  * the quiet default:
- *   - no dial file          → `fallback` (PUSHMODE_DEFAULT unless the caller
- *                             overrides it with --pushmode-default)
+ *   - no dial file          → PUSHMODE_DEFAULT (quiet)
  *   - unusable dial file    → normal. An unreadable
  *                             file, or a garbled/empty value is a broken
  *                             setting, and resolving breakage to silence
@@ -332,31 +323,13 @@ export const NONREADONLY_COUNT_FLAG = 'nonreadonly';
  *                             errors.
  *   - readable dial file    → whatever it says.
  */
-export const readPushMode = (
-  dir: string,
-  fallback: GatePushMode = PUSHMODE_DEFAULT,
-): GatePushMode => {
+export const readPushMode = (dir: string): GatePushMode => {
   const hash = projectHash(dir);
   const file = findStateFile('pushmode', hash);
-  if (!file) return fallback;
+  if (!file) return PUSHMODE_DEFAULT;
   try {
     return normalizePushMode(readFileSync(file, 'utf-8').replace(/\s+/g, ''));
   } catch {
     return 'normal';
   }
 };
-
-/**
- * Push mode for a `--auto` notify: the user's dial if they set one, otherwise
- * the mode named by `--pushmode-default`, otherwise the built-in quiet.
- *
- * The dial outranks the flag deliberately. The flag exists so an agent whose
- * hook cannot participate in the heuristic still pushes out of the box; if it
- * outranked the dial, `/hwip-mode quiet` would silently do nothing for that agent.
- *
- * A flag value that isn't one of the three modes resolves to `normal`, not to
- * the quiet default — same rule as a garbled dial file. A caller that passes
- * nonsense has a bug, and answering a bug with silence hides it.
- */
-export const autoPushMode = (dir: string, flag: string | boolean | undefined): GatePushMode =>
-  readPushMode(dir, typeof flag === 'string' ? normalizePushMode(flag) : PUSHMODE_DEFAULT);

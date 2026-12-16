@@ -34,7 +34,7 @@
 // Keeping this in one place means a rule change lands everywhere at once
 // and the agents can't drift apart.
 
-import { NONREADONLY_COUNT_FLAG, PUSHMODE_DEFAULT_FLAG, TOOL_COUNT_FLAG } from './gate.js';
+import { NONREADONLY_COUNT_FLAG, TOOL_COUNT_FLAG } from './gate.js';
 import { coreSection } from './core-sections.js';
 import { HWIP_CORE_HOOK_DRIVEN, HWIP_CORE_RULE_ONLY } from './hwip-core.generated.js';
 import { PI_TITLE_MARKER } from './session-title.js';
@@ -50,16 +50,13 @@ import { PI_TITLE_MARKER } from './session-title.js';
 // work), and the /hwip-mode quiet | /hwip-mode loud dial works for every hook-driven
 // agent. The two drop-in artifacts do name counts — see `turnFacts` below.
 //
-// `--pushmode-default normal` is what keeps the first half of that true. The
-// built-in default for a project with no dial is quiet, and quiet only lets a
-// `high` Push Signal marker through — a marker these hooks have no way to
-// emit — or a turn the user was away for (presence.ts). Without the flag they
-// would install and then stay silent whenever the user is at the terminal.
-// The user's own dial still outranks it, so /hwip-mode quiet keeps working here.
+// With no dial these hooks get the same quiet default as Claude Code: quiet
+// pushes only a turn the user was away for (presence.ts) — these hooks emit no
+// Push Signal marker, so `high` never reaches it. A user who wants a push on
+// every turn at the terminal sets /hwip-mode normal (or loud) themselves.
 //
-// Older installed `hwip` versions parse both flags as unknown booleans and
-// ignore them — graceful backward compatibility, and for `--pushmode-default`
-// specifically the old build's behavior was already "normal when no dial".
+// Older installed `hwip` versions parse the count flags as unknown booleans
+// and ignore them — graceful backward compatibility.
 //
 // `turnFacts` carries the `--tools` / `--nonreadonly` counts, which only the
 // two drop-in artifacts can supply — a JSON hook config sees no per-tool
@@ -67,7 +64,7 @@ import { PI_TITLE_MARKER } from './session-title.js';
 const notifyCmd = (turnFacts = ''): string =>
   '$(command -v hwip || echo "npx -y @hwip/cli") notify --title "Task done" --auto'
   + turnFacts
-  + ` --${PUSHMODE_DEFAULT_FLAG} normal 2>/dev/null || true`;
+  + ' 2>/dev/null || true';
 
 // The same command as a JS template literal, so an artifact's runtime counters
 // interpolate into it. JSON.stringify would emit a double-quoted string and

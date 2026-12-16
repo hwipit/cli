@@ -264,9 +264,8 @@ Notify options:
   --auto             Apply the push gate before sending (honors the
                      /hwip-mode quiet|loud dial; silent exit when gated)
   --pushmode-default <m>
-                     Mode --auto assumes when the project has no dial
-                     (quiet|normal|loud) [default: quiet]. A dial set with
-                     /hwip-mode quiet|normal|loud always wins
+                     Ignored. Hooks installed by older versions pass it;
+                     with no dial every agent is quiet
   --marker <m>       Push Signal marker for --auto (skip|push|high)
   --tools <n>        Turn tool count for --auto [default: assume real work]
   --nonreadonly <n>  Non-read-only tool count for --auto

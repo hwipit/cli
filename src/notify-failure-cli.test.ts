@@ -81,7 +81,13 @@ describe('hwip notify writes the record only for a real push attempt', () => {
     });
 
     it('leaves the record alone when --auto gates the push out', async () => {
-        expect(await runCli('notify', '--auto', '--marker', 'skip', '--pushmode-default', 'normal', '--title', 't')).toBe(0);
+        // No dial is quiet, and HWIP_AWAY_SEC=0 reads the user as present.
+        process.env.HWIP_AWAY_SEC = '0';
+        try {
+            expect(await runCli('notify', '--auto', '--title', 't')).toBe(0);
+        } finally {
+            delete process.env.HWIP_AWAY_SEC;
+        }
 
         expect(existsSync(notifyFailurePath())).toBe(false);
     });

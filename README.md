@@ -1492,7 +1492,7 @@ toward the account's quota. Run it in the background with your shell, e.g. `hwip
 | `--device <id>` | Target device ID |
 | `--session <id>` | AI session ID so the push threads into that session's chat (or `HWIP_SESSION_ID` env) |
 | `--auto` | Apply the push gate before sending — honors the `/hwip-mode quiet` / `/hwip-mode loud` push-mode dial, per project or machine-wide (`--global`); gated-out exits silently with code 0 |
-| `--pushmode-default <m>` | Mode `--auto` assumes when the project has no dial: `quiet` (built-in), `normal`, `loud`. A dial the user set always wins |
+| `--pushmode-default <m>` | Ignored — hooks installed by older versions pass it. With no dial `--auto` is `quiet` for every agent |
 | `--marker <m>` | Push Signal marker for `--auto`: `skip`, `push`, `high` |
 | `--tools <n>`, `--nonreadonly <n>` | Turn tool counts feeding `--auto`'s heuristic (defaults assume real work) |
 
@@ -1662,16 +1662,15 @@ this order — first hit wins:
 | 1 | `$STATE_DIR/pushmode-<hash>` | `/hwip-mode quiet` · `/hwip-mode loud` · `/hwip-mode normal` |
 | 2 | `/tmp/hwip-pushmode-<hash>` | older versions (honored only when you own the file) |
 | 3 | `$STATE_DIR/pushmode-default` | the `--global` form of any dial — the machine-wide default |
-| 4 | `--pushmode-default <mode>` | the calling hook (the installed ones pass `normal`) |
-| 5 | *(nothing above)* | `quiet` |
+| 4 | *(nothing above)* | `quiet` — for every agent, not only Claude Code |
 
-**Row 5 changed**: an install with no dial anywhere used to be `normal`.
-It is now `quiet`, so upgrading turns the routine per-turn push off until
-you run `/hwip-mode normal`. Row 4 is why the hooks this CLI installs are
-unaffected: they name `normal` themselves, since a hook that supplies no
-`high` marker would be silent under `quiet` whenever you're at the terminal,
-rather than merely quieter. Row 4 sits *below* the state files on purpose — the flag
-names a default, it does not override a dial the user set.
+**Row 4 is the same for every agent.** With no dial, Codex, Gemini, Cursor,
+pi, OpenCode and the rest behave like Claude Code: a turn pushes only when you
+have left the terminal (`HWIP_AWAY_SEC`, default 300 s). The hooks this CLI
+installed before used to pass `--pushmode-default normal`, which pushed on
+every turn while you were typing; `notify` now accepts that flag and ignores
+it, so an already-installed hook goes quiet without reinstalling. Run
+`/hwip-mode normal` (or `loud`) to get the per-turn push back.
 
 Under `normal` the JSON hook configs push on every turn, because they see
 no per-tool events and so pass no counts — the gate then assumes real

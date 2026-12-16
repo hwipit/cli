@@ -186,6 +186,8 @@ export const COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
   'check-update': [],
   notify: [
     'title', 'body', 'url', 'type', 'priority', 'device', 'session',
+    // 'pushmode-default' is accepted and ignored: hooks installed by older
+    // versions still pass it, and an unknown flag would warn on every turn.
     'auto', 'marker', 'pushmode-default', 'tools', 'nonreadonly', 'channel',
   ],
   channel: [],

@@ -4,8 +4,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-    autoPushMode, decidePush, GATE_DEFAULTS, isMuted, isRemoteActive, normalizeMarker,
-    normalizePushMode, projectHash, PUSHMODE_DEFAULT, PUSHMODE_DEFAULT_FLAG, readPushMode,
+    decidePush, GATE_DEFAULTS, isMuted, isRemoteActive, normalizeMarker,
+    normalizePushMode, projectHash, PUSHMODE_DEFAULT, readPushMode,
     clearRemoteActive, REMOTE_TTL_SEC, remoteStatePath, stateDir, touchRemoteActive,
 } from './gate.js';
 
@@ -72,9 +72,9 @@ describe('gate.ts: normalizers', () => {
             .toEqual({ push: true, priority: 'normal' });
     });
 
-    // Why --pushmode-default exists: a hook that supplies no turn facts also
-    // supplies no marker, and quiet only lets a `high` marker (or an away
-    // user) through. So for those agents quiet is silence while they're present.
+    // A hook that supplies no turn facts also supplies no marker, and quiet
+    // only lets a `high` marker (or an away user) through. So with no dial
+    // those agents push only when the user is away — as Claude Code does.
     it('GATE_DEFAULTS can never push in quiet mode while the user is present', () => {
         expect(decidePush({ ...GATE_DEFAULTS, marker: 'none', pushMode: 'quiet', away: false }))
             .toEqual({ push: false, priority: 'normal' });
@@ -139,18 +139,6 @@ describe('gate.ts: project state helpers', () => {
         expect(readPushMode(TMP)).toBe('quiet');
     });
 
-    it('readPushMode takes a caller-supplied fallback for the no-dial case', () => {
-        // What --pushmode-default gives the hook-driven agents whose hooks
-        // cannot emit a marker.
-        expect(readPushMode(TMP, 'normal')).toBe('normal');
-    });
-
-    it('a dial file always outranks the caller-supplied fallback', () => {
-        const file = join(TMP, 'state', 'hwip', `pushmode-${projectHash(TMP)}`);
-        writeFileSync(file, 'quiet');
-        expect(readPushMode(TMP, 'loud')).toBe('quiet');
-    });
-
     // The hash used to come from a `cksum` spawn, which made "no cksum on
     // PATH" an unhashable project. It is computed in process now.
     it('hashes the project without cksum on PATH', () => {
@@ -169,7 +157,7 @@ describe('gate.ts: project state helpers', () => {
         // twin substitutes `normal` in hwip-stop.sh for the same reason.
         const file = join(TMP, 'state', 'hwip', `pushmode-${projectHash(TMP)}`);
         writeFileSync(file, '   \n');
-        expect(readPushMode(TMP, 'loud')).toBe('normal');
+        expect(readPushMode(TMP)).toBe('normal');
     });
 
     it('readPushMode reads the dial file, tolerating whitespace', () => {
@@ -196,25 +184,6 @@ describe('gate.ts: project state helpers', () => {
         // A per-project dial always outranks the machine-wide default.
         writeFileSync(join(dir, `pushmode-${projectHash(TMP)}`), 'normal');
         expect(readPushMode(TMP)).toBe('normal');
-    });
-
-    // ── --pushmode-default (the flag the installed hooks carry) ──
-
-    // Only what autoPushMode adds on top of readPushMode is asserted here —
-    // the pass-through cases are already covered above, and duplicating them
-    // would light up four failures for one cause.
-    it('autoPushMode ignores a valueless or garbled flag', () => {
-        // `--pushmode-default` with nothing after it parses to boolean true.
-        expect(autoPushMode(TMP, true)).toBe('quiet');
-        expect(autoPushMode(TMP, 'banana')).toBe('normal');
-    });
-
-    it("autoPushMode lets the user's dial beat the flag", () => {
-        // The whole priority rule: the flag only names a default. A dial is an
-        // expression of intent and always wins, or /hwip-mode quiet would be a lie
-        // for every hook-driven agent.
-        writeFileSync(join(TMP, 'state', 'hwip', `pushmode-${projectHash(TMP)}`), 'quiet');
-        expect(autoPushMode(TMP, 'loud')).toBe('quiet');
     });
 
     it('isMuted has no global default — mute stays project-only', () => {

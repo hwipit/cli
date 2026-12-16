@@ -161,16 +161,28 @@ describe('hwip channel list', () => {
 describe('hwip notify --auto', () => {
     // A Codex Stop hook's stdout is parsed as JSON: "Push sent: …" failed the hook.
     it('prints nothing on stdout when the push goes out', async () => {
-        const result = await runCli('notify', '--auto', '--pushmode-default', 'loud', '--title', 'Task done');
+        const result = await runCli('notify', '--auto', '--marker', 'high', '--title', 'Task done');
 
         expect(result.status).toBe(0);
         expect(result.stdout).toBe('');
     });
 
     it('still prints the JSON when --json asks for it', async () => {
-        const result = await runCli('notify', '--auto', '--pushmode-default', 'loud', '--title', 'Task done', '--json');
+        const result = await runCli('notify', '--auto', '--marker', 'high', '--title', 'Task done', '--json');
 
         expect(JSON.parse(result.stdout)).toEqual({ pushId: 'sent', status: 'ok' });
+    });
+
+    // Hooks installed by older versions pass `--pushmode-default normal`, which
+    // pushed on every Codex/Gemini/… turn while the user was typing. With no
+    // dial every agent now gets Claude Code's quiet: nothing while present.
+    it('ignores the --pushmode-default an older installed hook still passes', async () => {
+        requests.length = 0;
+        const result = await runCliWith({ HWIP_AWAY_SEC: '0' }, 'notify', '--auto', '--pushmode-default', 'normal', '--title', 'Task done');
+
+        expect(result.status).toBe(0);
+        expect(result.stderr).toBe('');
+        expect(requests).toEqual([]);
     });
 });
 

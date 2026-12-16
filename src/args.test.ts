@@ -309,8 +309,7 @@ describe('unknownFlags', () => {
         const gate = await import('./gate.js');
         const templates = readFileSync(join(__dirname, 'templates.ts'), 'utf-8')
             .replaceAll('${TOOL_COUNT_FLAG}', gate.TOOL_COUNT_FLAG)
-            .replaceAll('${NONREADONLY_COUNT_FLAG}', gate.NONREADONLY_COUNT_FLAG)
-            .replaceAll('${PUSHMODE_DEFAULT_FLAG}', gate.PUSHMODE_DEFAULT_FLAG);
+            .replaceAll('${NONREADONLY_COUNT_FLAG}', gate.NONREADONLY_COUNT_FLAG);
         // The pi extension also calls the herdr binary, whose flags are not ours.
         const herdrFlags = ['--source', '--agent', '--seq', '--state'];
         const flags = [...new Set(templates.match(/--[a-z][a-z-]+/g))].filter((flag) => !herdrFlags.includes(flag));

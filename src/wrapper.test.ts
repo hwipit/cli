@@ -133,6 +133,13 @@ describe('targetForAgent', () => {
         expect(agentLaunchArgs('claude', ['--resume'])).toEqual(['--resume']);
     });
 
+    // Codex draws on the alternate screen by default and a flag turns it off.
+    it('starts Codex inline unless the caller passed the flag', () => {
+        process.env.TMUX = '/private/tmp/tmux-501/default,43544,87';
+        expect(targetForAgent('codex', ['resume', '--last'], 'codex')).toEqual({ kind: 'direct', cmd: 'codex', args: ['--no-alt-screen', 'resume', '--last'] });
+        expect(agentLaunchArgs('codex', ['--no-alt-screen'])).toEqual(['--no-alt-screen']);
+    });
+
     it('keeps a renderer choice the launching shell made', () => {
         expect(agentLaunchEnv('claude', { CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN: '0' })).toEqual({ CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN: '0' });
         expect(agentLaunchEnv('opencode', {})).toEqual({});
@@ -427,7 +434,10 @@ describe('herdrEnvArgs', () => {
     // Right before the shell command: tmux reads flags only up to it.
     it('rides on both launches, ahead of the shell command', () => {
         process.env.CLAUDE_PROJECT_DIR = '/work/hwip-herdr-env-probe';
-        const before = (args: string[], n: number) => args.slice(args.indexOf('codex') - n, args.indexOf('codex'));
+        const before = (args: string[], n: number) => {
+            const at = args.findIndex((a) => a.split(' ')[0] === 'codex');
+            return args.slice(at - n, at);
+        };
         const attached = herdrEnvArgs('codex', process.env, installedTmuxVersion());
         expect(before(targetForAgent('codex', [], 'codex').args, attached.length)).toEqual(attached);
         const detached = herdrEnvArgs('codex', {}, installedTmuxVersion());

@@ -488,6 +488,11 @@ block here.
    and the alternate screen has no scrollback — the live mirror on your
    phone still draws, but scrolling up in it comes back empty.
 
+   For the same reason the wrapper starts Claude Code on its classic
+   renderer, pi with `--tui-mode regular` and Codex with `--no-alt-screen`,
+   so their transcripts stay in tmux history and the phone pages back
+   through them a screen at a time.
+
    If a Hermes session disappears from the phone's picker, the cause is
    tmux having dropped the pane's `start_command`: all the listener sees
    then is the interpreter Hermes execs (`python3.11` at time of writing),

@@ -130,11 +130,13 @@ export const agentLaunchEnv = (agentKind: string | undefined, env: NodeJS.Proces
 
 /**
  * Leading flags with the same aim, by kind, for an agent whose renderer is a
- * flag: pi defaults to `--tui-mode fullscreen`. Left off when the caller
- * passes the flag itself.
+ * flag: pi defaults to `--tui-mode fullscreen`, and Codex draws on the
+ * alternate screen unless started with `--no-alt-screen`. Left off when the
+ * caller passes the flag itself.
  */
 const AGENT_LAUNCH_ARGS: Record<string, string[]> = {
     pi: ['--tui-mode', 'regular'],
+    codex: ['--no-alt-screen'],
 };
 
 export const agentLaunchArgs = (agentKind: string | undefined, extra: string[]): string[] => {

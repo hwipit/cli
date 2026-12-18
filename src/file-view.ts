@@ -328,3 +328,77 @@ export const readBlob = (root: string, path: string, options: ReadBlobOptions = 
     if (bytes.subarray(0, BINARY_PROBE_BYTES).includes(0)) return { ok: true, body: 'binary', size: bytes.length };
     return { ok: true, body: 'text', ...maskText(bytes.toString('utf-8')) };
 };
+
+/** Most matches one `@` search returns, and the default when the phone names no limit. */
+export const FILE_SEARCH_MAX = 50;
+export const FILE_SEARCH_DEFAULT = 20;
+/** Longest query the search takes; a longer one names no path a phone would type. */
+export const FILE_SEARCH_QUERY_MAX_CHARS = 200;
+/** How long one repository's visible paths are reused between keystrokes: a typing burst, not longer, so a new file shows soon. */
+const FILE_SEARCH_CACHE_MS = 2_000;
+
+export interface FileMatch {
+    path: string;
+    type: 'file' | 'dir';
+}
+
+export type FileSearchResult = DiffResult<{ entries: FileMatch[]; truncated: boolean }>;
+
+const searchCache = new Map<string, { at: number; paths: FileMatch[] }>();
+
+/** Every visible file and every directory one continues under, shallow first. */
+const searchablePaths = (root: string, deadline: number): DiffResult<{ paths: FileMatch[] }> => {
+    const cached = searchCache.get(root);
+    if (cached && Date.now() - cached.at < FILE_SEARCH_CACHE_MS) return { ok: true, paths: cached.paths };
+    const set = visibleSet(root, undefined, deadline);
+    if (!set.ok) return set;
+    const dirs = new Set<string>();
+    const paths: FileMatch[] = [];
+    for (const [path, entry] of set.entries) {
+        for (let dir = parentOf(path); dir !== '' && !dirs.has(dir); dir = parentOf(dir)) dirs.add(dir);
+        // A nested repository is a directory to the agent; a submodule's own files are not in the set.
+        paths.push({ path, type: entry.nested || entry.mode === '160000' ? 'dir' : 'file' });
+    }
+    for (const dir of dirs) paths.push({ path: dir, type: 'dir' });
+    const depth = (p: string) => p.split('/').length;
+    paths.sort((a, b) => depth(a.path) - depth(b.path) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    // Only repositories searched in the last moment stay: the listener lives long and sessions come and go.
+    for (const [key, entry] of searchCache) if (Date.now() - entry.at >= FILE_SEARCH_CACHE_MS) searchCache.delete(key);
+    searchCache.set(root, { at: Date.now(), paths });
+    return { ok: true, paths };
+};
+
+/**
+ * How well `path` answers `query` (lowercased), lower is better: 0 the name starts with it, 1 a
+ * segment or word of the path does, 2 the path holds it, 3 the path holds its letters in order.
+ * Undefined when it does not answer.
+ */
+const searchRank = (path: string, query: string): number | undefined => {
+    const lowered = path.toLowerCase();
+    if (query === '') return 0;
+    const name = lowered.slice(lowered.lastIndexOf('/') + 1);
+    if (name.startsWith(query)) return 0;
+    if (lowered.split(/[^\p{L}\p{N}]+/u).some((word) => word.startsWith(query))) return 1;
+    if (lowered.includes(query)) return 2;
+    let at = 0;
+    for (const char of lowered) if (char === query[at]) at += 1;
+    return at >= query.length ? 3 : undefined;
+};
+
+/**
+ * The visible paths (V6 — what the file view lists) that answer an `@` query, best first, at most
+ * `limit`. A query naming a directory with a trailing slash (`src/`) lists inside it.
+ */
+export const searchFiles = (root: string, query: string, limit: number, deadline: number = newDeadline()): FileSearchResult => {
+    const found = searchablePaths(root, deadline);
+    if (!found.ok) return found;
+    const wanted = query.toLowerCase();
+    const ranked: Array<{ rank: number; match: FileMatch }> = [];
+    for (const match of found.paths) {
+        const rank = searchRank(match.path, wanted);
+        if (rank !== undefined) ranked.push({ rank, match });
+    }
+    // Stable: within a rank, shallow paths first, as listed.
+    ranked.sort((a, b) => a.rank - b.rank);
+    return { ok: true, entries: ranked.slice(0, limit).map((r) => r.match), truncated: ranked.length > limit };
+};

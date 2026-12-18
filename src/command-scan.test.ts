@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PAYLOAD_LIMIT_BYTES, scanAgentCommands } from './command-scan.js';
+import { commandsForSession, PAYLOAD_LIMIT_BYTES, scanAgentCommands } from './command-scan.js';
 
 // Fixture tree mirrors the real skill layouts measured 2026-09-12:
 //   ~/.claude/skills/<name>/SKILL.md
@@ -305,5 +305,52 @@ describe('import side effects', () => {
         expect(typeof mod.scanAgentCommands).toBe('function');
         vi.doUnmock('fs');
         vi.resetModules();
+    });
+});
+describe('commandsForSession', () => {
+    const described = (text: string) => `---\nname: x\ndescription: ${text}\n---\n# body\n`;
+
+    it('carries the description each skill declares, cut to the menu length', () => {
+        skill(join(home, '.claude', 'skills'), 'plan', described('Plans a multi-file change'));
+        skill(join(home, '.claude', 'skills'), 'long', described('x'.repeat(400)));
+        skill(join(home, '.claude', 'skills'), 'bare');
+        const menu = commandsForSession('claude', home, home);
+        expect(menu.find((e) => e.name === 'plan')).toEqual({ name: 'plan', description: 'Plans a multi-file change', source: 'user' });
+        expect([...(menu.find((e) => e.name === 'long')?.description ?? '')]).toHaveLength(100);
+        expect(menu.find((e) => e.name === 'bare')).toEqual({ name: 'bare', source: 'user' });
+    });
+
+    it('marks plugin skills and commands as plugin, with their description', () => {
+        enablePlugins({ 'plug@mkt': true });
+        const install = installPlugin('plug@mkt');
+        skill(join(install, 'skills'), 'lint', described('Lints the diff'));
+        mkdirSync(join(install, 'commands'), { recursive: true });
+        writeFileSync(join(install, 'commands', 'fmt.md'), described('Formats files'));
+        expect(commandsForSession('claude', home, home).filter((e) => e.source === 'plugin')).toEqual([
+            { name: 'plug:lint', description: 'Lints the diff', source: 'plugin' },
+            { name: 'plug:fmt', description: 'Formats files', source: 'plugin' },
+        ]);
+    });
+
+    it('keeps the agent sigil in the token', () => {
+        skill(join(home, '.agents', 'skills'), 'ship', described('Ships it'));
+        expect(commandsForSession('codex', home, home)).toEqual([{ name: '$ship', description: 'Ships it', source: 'user' }]);
+    });
+
+    it('reads a description again once its file changes', () => {
+        const dir = join(home, '.claude', 'skills');
+        skill(dir, 'plan', described('old'));
+        expect(commandsForSession('claude', home, home)[0].description).toBe('old');
+        writeFileSync(join(dir, 'plan', 'SKILL.md'), described('new and longer'));
+        expect(commandsForSession('claude', home, home)[0].description).toBe('new and longer');
+    });
+
+    it('is empty for an agent kind it does not know', () => {
+        expect(commandsForSession('shell', home, home)).toEqual([]);
+    });
+
+    it('never puts a description in the device catalog', () => {
+        skill(join(home, '.claude', 'skills'), 'plan', described('Plans a multi-file change'));
+        expect(scanAgentCommands(home).catalog.claude).toEqual([{ name: 'plan' }]);
     });
 });

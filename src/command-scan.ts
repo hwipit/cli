@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, statSync } from 'fs';
 import { join } from 'path';
 import { AGENT_SKILL_DIRS } from './agents.js';
+import { clip, frontMatterField } from './skill-frontmatter.js';
 
 /**
  * Scan the machine's installed agent skills into a name-only catalog.
@@ -34,6 +35,29 @@ export interface AgentCommandEntry {
      * mention sigil (`$`, `@`), which is typed as is — see `AGENT_SKILL_PREFIX`.
      */
     name: string;
+}
+
+/** Where a menu entry comes from: the agent itself, the user's home, a plugin, or the session's own folder. */
+export type CommandSource = 'builtin' | 'user' | 'plugin' | 'project';
+
+/**
+ * One row of a session's menu, as the phone shows it. Unlike the device catalog it carries the
+ * description the agent shows, so it travels only sealed to one phone (`commands.request`).
+ */
+export interface AgentMenuEntry {
+    /** The token, as in `AgentCommandEntry.name`. */
+    name: string;
+    description?: string;
+    /** What the agent's menu labels it with, when that is not the token (codex plugin skills). */
+    display?: string;
+    source: CommandSource;
+}
+
+/** A command found on disk: its token and the file that declares it. */
+interface Found {
+    name: string;
+    file: string;
+    source: CommandSource;
 }
 
 /**
@@ -130,18 +154,18 @@ const MAX_SKILL_DEPTH = 3;
  * registers exactly `~/.claude/skills/<name>` — descending there would invent
  * commands out of directories it holds but does not register (`_shared/`).
  */
-const scanSkillDir = (dir: string, recursive = false, depth = 1): string[] => {
-    const names: string[] = [];
+const scanSkillDir = (dir: string, recursive = false, depth = 1, source: CommandSource = 'user'): Found[] => {
+    const found: Found[] = [];
     for (const entry of entriesOf(dir)) {
         if (entry.startsWith('.') || entry === 'node_modules') continue;
         const child = join(dir, entry);
         if (isSkillDir(child)) {
-            names.push(entry);
+            found.push({ name: entry, file: join(child, 'SKILL.md'), source });
         } else if (recursive && depth < MAX_SKILL_DEPTH) {
-            names.push(...scanSkillDir(child, true, depth + 1));
+            found.push(...scanSkillDir(child, true, depth + 1, source));
         }
     }
-    return names;
+    return found;
 };
 
 /** A plain JSON object, as opposed to an array, a scalar or null. */
@@ -173,10 +197,10 @@ const enabledClaudePlugins = (home: string): Set<string> => {
 };
 
 /** Command files of a plugin: `<installPath>/commands/<name>.md`. */
-const scanCommandFiles = (dir: string): string[] =>
+const scanCommandFiles = (dir: string, source: CommandSource): Found[] =>
     entriesOf(dir)
         .filter((entry) => entry.endsWith('.md') && !entry.startsWith('.'))
-        .map((entry) => entry.slice(0, -'.md'.length));
+        .map((entry) => ({ name: entry.slice(0, -'.md'.length), file: join(dir, entry), source }));
 
 /**
  * Plugin commands are `<installPath>/skills/<name>/SKILL.md` and
@@ -185,10 +209,10 @@ const scanCommandFiles = (dir: string): string[] =>
  * also holds uninstalled marketplace entries (514 of 710 on this machine) that
  * must not appear — and of those only the enabled ones.
  */
-const scanClaudePlugins = (home: string): string[] => {
+const scanClaudePlugins = (home: string): Found[] => {
     const installed = readJsonObject(join(home, '.claude', 'plugins', 'installed_plugins.json'), 'plugins');
     const enabled = enabledClaudePlugins(home);
-    const names: string[] = [];
+    const names: Found[] = [];
     for (const [key, installs] of Object.entries(installed)) {
         if (!enabled.has(key) || !Array.isArray(installs)) continue;
         // Key is `<plugin>@<marketplace>`; the command prefix is the plugin half.
@@ -197,10 +221,10 @@ const scanClaudePlugins = (home: string): string[] => {
             const installPath = isObject(install) ? install.installPath : undefined;
             if (typeof installPath !== 'string' || !installPath) continue;
             const commands = [
-                ...scanSkillDir(join(installPath, 'skills')),
-                ...scanCommandFiles(join(installPath, 'commands')),
+                ...scanSkillDir(join(installPath, 'skills'), false, 1, 'plugin'),
+                ...scanCommandFiles(join(installPath, 'commands'), 'plugin'),
             ];
-            names.push(...commands.map((name) => `${plugin}:${name}`));
+            names.push(...commands.map((found) => ({ ...found, name: `${plugin}:${found.name}` })));
         }
     }
     return names;
@@ -216,16 +240,64 @@ const payloadBytes = (catalog: AgentCommandCatalog): number => Buffer.byteLength
  * Dedup is within each agentKind only — the same skill installed for claude and
  * pi legitimately appears in both.
  */
+/** One agent's commands found under `homeDir`, first of a name wins. */
+const scanAgent = (agentId: string, dirs: string[], homeDir: string): Found[] => {
+    const prefix = AGENT_SKILL_PREFIX[agentId] ?? '';
+    const recursive = AGENT_SKILL_RECURSIVE.has(agentId);
+    const found = dirs.flatMap((dir) =>
+        scanSkillDir(join(homeDir, dir), recursive).map((skill) => ({ ...skill, name: `${prefix}${skill.name}` })),
+    );
+    if (agentId === 'claude') found.push(...scanClaudePlugins(homeDir));
+    const seen = new Set<string>();
+    return found.filter((entry) => {
+        if (seen.has(entry.name)) return false;
+        seen.add(entry.name);
+        return true;
+    });
+};
+
+/** Descriptions already read, by file, kept while the file's mtime holds. */
+const descriptionCache = new Map<string, { mtimeMs: number; description: string | undefined }>();
+
+/** The description a command file declares, cut to the menu's length. Unreadable reads as none. */
+const describe = (file: string): string | undefined => {
+    let mtimeMs: number;
+    try {
+        mtimeMs = statSync(file).mtimeMs;
+    } catch {
+        return undefined;
+    }
+    const cached = descriptionCache.get(file);
+    if (cached?.mtimeMs === mtimeMs) return cached.description;
+    let description: string | undefined;
+    try {
+        const declared = frontMatterField(readFileSync(file, 'utf-8'), 'description');
+        description = declared === undefined ? undefined : clip(declared);
+    } catch {
+        description = undefined;
+    }
+    descriptionCache.set(file, { mtimeMs, description });
+    return description;
+};
+
+/**
+ * The menu one session of `agentKind` would show, with descriptions. Sealed to the asking phone
+ * only — never put it in the device catalog.
+ */
+export const commandsForSession = (agentKind: string, _cwd: string, homeDir: string): AgentMenuEntry[] => {
+    const dirs = AGENT_SKILL_DIRS[agentKind];
+    if (!dirs) return [];
+    return scanAgent(agentKind, dirs, homeDir).map(({ name, file, source }) => {
+        const description = describe(file);
+        return description === undefined ? { name, source } : { name, description, source };
+    });
+};
+
 export const scanAgentCommands = (homeDir: string): ScanResult => {
     const catalog: AgentCommandCatalog = {};
     for (const [agentId, dirs] of Object.entries(AGENT_SKILL_DIRS)) {
-        const prefix = AGENT_SKILL_PREFIX[agentId] ?? '';
-        const recursive = AGENT_SKILL_RECURSIVE.has(agentId);
-        const names = dirs.flatMap((dir) =>
-            scanSkillDir(join(homeDir, dir), recursive).map((name) => `${prefix}${name}`),
-        );
-        if (agentId === 'claude') names.push(...scanClaudePlugins(homeDir));
-        const merged = [...new Set(names)].map((name) => ({ name }));
+        // Names only: the device catalog is stored and relayed in the clear.
+        const merged = scanAgent(agentId, dirs, homeDir).map(({ name }) => ({ name }));
         if (merged.length > 0) catalog[agentId] = merged;
     }
 

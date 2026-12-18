@@ -12,7 +12,7 @@
  */
 import { homedir } from 'os';
 import { resolve } from 'path';
-import { scanAgentCommands } from '../src/command-scan.js';
+import { commandsForSession } from '../src/command-scan.js';
 import { menuReference, type MenuSigil } from '../src/menu-reference.js';
 
 /** Ends the session from a phone tap — left out of the menu on purpose. */
@@ -33,7 +33,8 @@ const value = (name: string) => {
 const cwd = resolve(value('--cwd') ?? process.cwd());
 const only = value('--agent');
 
-const phoneEntries = (agent: string): PhoneEntry[] => scanAgentCommands(homedir()).catalog[agent] ?? [];
+/** What the listener answers a session of `agent` in `cwd` — the same call the sealed `commands.request` makes. */
+const phoneEntries = (agent: string): PhoneEntry[] => commandsForSession(agent, cwd, homedir());
 
 /** The label the agent's menu shows for a phone entry, so the two lists compare like for like. */
 const labelOf = (entry: PhoneEntry, sigil: MenuSigil): string => {

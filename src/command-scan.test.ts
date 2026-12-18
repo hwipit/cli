@@ -354,3 +354,102 @@ describe('commandsForSession', () => {
         expect(scanAgentCommands(home).catalog.claude).toEqual([{ name: 'plan' }]);
     });
 });
+describe('commandsForSession sources', () => {
+    const described = (text: string) => `---\ndescription: ${text}\n---\n`;
+    const write = (file: string, text: string) => {
+        mkdirSync(join(file, '..'), { recursive: true });
+        writeFileSync(file, text);
+    };
+    const tokens = (entries: Array<{ name: string }>) => entries.map((e) => e.name);
+
+    it('lists ~/.claude/commands as user commands, in the device catalog too', () => {
+        write(join(home, '.claude', 'commands', 'duo.md'), described('Guides a redesign'));
+        expect(commandsForSession('claude', home, home)).toContainEqual({ name: 'duo', description: 'Guides a redesign', source: 'user' });
+        expect(names(scanAgentCommands(home).catalog.claude)).toContain('duo');
+    });
+
+    it('registers a plugin that is one root SKILL.md as <plugin>:<plugin>', () => {
+        enablePlugins({ 'solo@mkt': true });
+        const install = installPlugin('solo@mkt');
+        writeFileSync(join(install, 'SKILL.md'), described('One skill plugin'));
+        expect(commandsForSession('claude', home, home)).toContainEqual({ name: 'solo:solo', description: 'One skill plugin', source: 'plugin' });
+    });
+
+    it("lists the session folder's own skills and commands up to the repository root, sealed-only", () => {
+        const repo = join(home, 'work', 'repo');
+        mkdirSync(join(repo, '.git'), { recursive: true });
+        skill(join(repo, '.claude', 'skills'), 'deploy', described('Deploys this repo'));
+        write(join(repo, '.claude', 'commands', 'seed.md'), described('Seeds the db'));
+        skill(join(home, 'work', '.claude', 'skills'), 'outside');
+        skill(join(repo, '.agents', 'skills'), 'lint');
+        const cwd = join(repo, 'packages', 'app');
+        mkdirSync(cwd, { recursive: true });
+        const claude = commandsForSession('claude', cwd, home);
+        expect(claude).toContainEqual({ name: 'deploy', description: 'Deploys this repo', source: 'project' });
+        expect(claude).toContainEqual({ name: 'seed', description: 'Seeds the db', source: 'project' });
+        expect(tokens(claude)).not.toContain('outside');
+        expect(tokens(commandsForSession('codex', cwd, home))).toContain('$lint');
+        expect(names(scanAgentCommands(home).catalog.claude)).not.toContain('deploy');
+    });
+
+    it('turns on a project-scoped plugin only for sessions in its project', () => {
+        const repo = join(home, 'proj');
+        mkdirSync(join(repo, '.git'), { recursive: true });
+        write(join(repo, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'yomi@mkt': true } }));
+        const install = installPlugin('yomi@mkt');
+        skill(join(install, 'skills'), 'yomi');
+        const file = join(home, '.claude', 'plugins', 'installed_plugins.json');
+        const parsed = JSON.parse(readFileSync(file, 'utf-8'));
+        parsed.plugins['yomi@mkt'] = [{ scope: 'project', projectPath: repo, installPath: install }];
+        writeFileSync(file, JSON.stringify(parsed));
+        expect(tokens(commandsForSession('claude', repo, home))).toContain('yomi:yomi');
+        expect(tokens(commandsForSession('claude', home, home))).not.toContain('yomi:yomi');
+        expect(names(scanAgentCommands(home).catalog.claude)).not.toContain('yomi:yomi');
+    });
+
+    it('leaves out skills the settings turn off, and keeps other override values', () => {
+        mkdirSync(join(home, '.claude'), { recursive: true });
+        writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ skillOverrides: { pdf: 'off', hig: 'user-invocable-only' } }));
+        skill(join(home, '.claude', 'skills'), 'pdf');
+        skill(join(home, '.claude', 'skills'), 'hig');
+        expect(tokens(commandsForSession('claude', home, home))).toEqual(['hig']);
+        expect(names(scanAgentCommands(home).catalog.claude)).toEqual(['hig']);
+    });
+
+    it("lists the newest synced bucket's skills, a plugin-backed one as <name>:<name>", () => {
+        const synced = join(home, '.claude', 'skills', 'synced');
+        const bucket = (id: string, at: number, skills: Array<Record<string, unknown>>) => {
+            write(join(synced, id, 'manifest.json'), JSON.stringify({ lastUpdated: at, skills }));
+            for (const s of skills) skill(join(synced, id), String(s.name), described(`${s.name} from ${id}`));
+        };
+        bucket('old', 1, [{ name: 'stale', source: 'anthropic' }]);
+        bucket('new', 2, [{ name: 'docx', source: 'anthropic' }, { name: 'idea', source: 'plugin' }]);
+        write(join(synced, 'new', 'manifest.json'), JSON.stringify({ lastUpdated: 2, skills: [{ name: 'docx', source: 'anthropic' }, { name: 'idea', source: 'plugin' }, { name: 'gone' }] }));
+        const menu = commandsForSession('claude', home, home);
+        expect(menu).toContainEqual({ name: 'docx', description: 'docx from new', source: 'user' });
+        expect(menu).toContainEqual({ name: 'idea:idea', description: 'idea from new', source: 'user' });
+        expect(tokens(menu)).not.toContain('stale');
+        expect(tokens(menu)).not.toContain('gone');
+    });
+
+    it('lists enabled codex plugin skills as $<plugin>:<name>, labelled the way codex labels them', () => {
+        write(join(home, '.codex', 'config.toml'), '[plugins."mem@local"]\nenabled = true\n\n[plugins."off@local"]\nenabled = false\n');
+        const cache = join(home, '.codex', 'plugins', 'cache');
+        skill(join(cache, 'local', 'mem', '1.0.0', 'skills'), 'search', described('Searches memory'));
+        skill(join(cache, 'local', 'off', '1.0.0', 'skills'), 'hidden');
+        write(join(cache, 'openai-curated-remote', 'tpl', '.codex-remote-plugin-install.json'), '{}');
+        skill(join(cache, 'openai-curated-remote', 'tpl', '0.1.1', 'skills'), 'dash', described('long description'));
+        write(join(cache, 'openai-curated-remote', 'tpl', '0.1.1', 'skills', 'dash', 'agents', 'openai.yaml'), 'interface:\n  display_name: "Analytics Dashboard"\n  short_description: "Make a dashboard"\n');
+        skill(join(cache, 'openai-curated-remote', 'gone', '0.1.0', 'skills'), 'uninstalled');
+        const menu = commandsForSession('codex', home, home);
+        expect(menu).toContainEqual({ name: '$mem:search', description: 'Searches memory', display: 'search (mem)', source: 'plugin' });
+        expect(menu).toContainEqual({ name: '$tpl:dash', description: 'Make a dashboard', display: 'Analytics Dashboard', source: 'plugin' });
+        expect(tokens(menu)).not.toContain('$off:hidden');
+        expect(tokens(menu)).not.toContain('$gone:uninstalled');
+    });
+
+    it('lists codex prompts as prompts:<name>', () => {
+        write(join(home, '.codex', 'prompts', 'triage.md'), described('Triage an issue'));
+        expect(commandsForSession('codex', home, home)).toContainEqual({ name: 'prompts:triage', description: 'Triage an issue', source: 'user' });
+    });
+});

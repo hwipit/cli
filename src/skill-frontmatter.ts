@@ -61,6 +61,31 @@ export const frontMatterField = (text: string, key: string): string | undefined 
     return folded ? folded : undefined;
 };
 
+/** One YAML scalar on its key's line: quotes removed, a trailing comment off a plain one. */
+const scalar = (raw: string): string | undefined => {
+    const text = raw.trim();
+    const value = text.startsWith('"') || text.startsWith("'") ? quoted(text, []) : text.replace(/\s+#.*$/, '');
+    const folded = value?.replace(/\s+/g, ' ').trim();
+    return folded ? folded : undefined;
+};
+
+/**
+ * The value of `key` one level under top-level `parent` in a YAML file — codex's
+ * `agents/openai.yaml` `interface.display_name`. Single-line scalars only.
+ */
+export const yamlNestedField = (text: string, parent: string, key: string): string | undefined => {
+    const lines = text.replace(/^\u{FEFF}/u, '').split(/\r?\n/);
+    const at = lines.findIndex((line) => line.startsWith(`${parent}:`) && line.slice(parent.length + 1).replace(/#.*$/, '').trim() === '');
+    if (at < 0) return undefined;
+    for (const line of lines.slice(at + 1)) {
+        if (line.trim() === '') continue;
+        if (indentOf(line) === 0) break;
+        const trimmed = line.trimStart();
+        if (trimmed.startsWith(`${key}:`)) return scalar(trimmed.slice(key.length + 1));
+    }
+    return undefined;
+};
+
 /** `text` cut to `max` characters on a code point boundary, an ellipsis marking the cut. */
 export const clip = (text: string, max = DESCRIPTION_MAX_CHARS): string => {
     const chars = [...text];

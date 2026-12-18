@@ -15,6 +15,16 @@ import { resolve } from 'path';
 import { commandsForSession } from '../src/command-scan.js';
 import { menuReference, type MenuSigil } from '../src/menu-reference.js';
 
+/**
+ * Kinds of row no file on this machine names, so the listener cannot list them (measured 2026-12-18).
+ * They still count as gaps; the line only says why they are left.
+ */
+const FLOOR: Array<{ agent: string; why: string; test: (label: string, tag?: string) => boolean }> = [
+    { agent: 'claude', why: 'skills an MCP server serves (plugin_<server>:)', test: (label) => /^\/plugin_[^:]+:/.test(label) },
+    { agent: 'claude', why: 'synced skills the agent renames (anthropic-skills:), no rule on disk', test: (label) => label.startsWith('/anthropic-skills:') },
+    { agent: 'codex', why: 'connector apps of the account ([App])', test: (_label, tag) => tag === 'App' },
+];
+
 /** Ends the session from a phone tap — left out of the menu on purpose. */
 const EXCLUDED = new Set(['/exit', '/quit', '/logout']);
 
@@ -58,6 +68,13 @@ const main = async () => {
         const reference = await menuReference({ ...menu, cwd, refresh: flag('--refresh') });
         const phone = phoneEntries(menu.agent).filter((e) => menu.sigil === '$' ? e.name.startsWith('$') : !e.name.startsWith('$'));
         const byLabel = new Map(phone.map((e) => [labelOf(e, menu.sigil), e]));
+        // The agent cuts a long label to fit (`agent-cost-report (claude...`): match it by what is left.
+        const find = (label: string): PhoneEntry | undefined => {
+            if (!label.endsWith('...')) return byLabel.get(label);
+            const head = label.slice(0, -3);
+            return [...byLabel].find(([shown]) => shown.startsWith(head))?.[1];
+        };
+        const floor = new Map<string, string[]>();
         const missing: string[] = [];
         const undescribed: string[] = [];
         const excluded: string[] = [];
@@ -66,8 +83,12 @@ const main = async () => {
                 excluded.push(row.label);
                 continue;
             }
-            const entry = byLabel.get(row.label);
-            if (!entry) missing.push(row.tag ? `${row.label} [${row.tag}]` : row.label);
+            const entry = find(row.label);
+            if (!entry) {
+                missing.push(row.tag ? `${row.label} [${row.tag}]` : row.label);
+                const kind = FLOOR.find((f) => f.agent === menu.agent && f.test(row.label, row.tag));
+                if (kind) floor.set(kind.why, [...(floor.get(kind.why) ?? []), row.label]);
+            }
             else if (row.description && !entry.description) undescribed.push(row.label);
         }
         const head = `${menu.agent} ${menu.sigil} ${reference.version}`;
@@ -75,6 +96,7 @@ const main = async () => {
         for (const label of missing) console.log(`  missing ${label}`);
         for (const label of undescribed) console.log(`  undescribed ${label}`);
         if (excluded.length > 0) console.log(`  excluded ${excluded.join(' ')}`);
+        for (const [why, labels] of floor) console.log(`  floor ${labels.length} of the missing: ${why}`);
         gaps += missing.length + undescribed.length;
     }
     console.log(`gaps=${gaps}`);

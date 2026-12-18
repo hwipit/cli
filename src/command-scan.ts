@@ -1,7 +1,7 @@
-import { readFileSync, readdirSync, statSync } from 'fs';
-import { join } from 'path';
+import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
+import { dirname, join } from 'path';
 import { AGENT_SKILL_DIRS } from './agents.js';
-import { clip, frontMatterField } from './skill-frontmatter.js';
+import { clip, frontMatterField, yamlNestedField } from './skill-frontmatter.js';
 
 /**
  * Scan the machine's installed agent skills into a name-only catalog.
@@ -58,6 +58,8 @@ interface Found {
     name: string;
     file: string;
     source: CommandSource;
+    /** The plugin it came with, for the label codex gives a plugin skill. */
+    plugin?: string;
 }
 
 /**
@@ -196,6 +198,52 @@ const enabledClaudePlugins = (home: string): Set<string> => {
     return new Set(Object.entries(enabled).filter(([, on]) => on === true).map(([key]) => key));
 };
 
+/** Claude Code settings files a project folder carries, the local one last so it wins. */
+const projectSettingsFiles = (folder: string): string[] => [
+    join(folder, '.claude', 'settings.json'),
+    join(folder, '.claude', 'settings.local.json'),
+];
+
+/** Skills the settings turn `off` (`skillOverrides`); Claude Code leaves them out of its menu. */
+const skillsTurnedOff = (settingsFiles: string[]): Set<string> => {
+    const overrides: Record<string, unknown> = {};
+    for (const file of settingsFiles) Object.assign(overrides, readJsonObject(file, 'skillOverrides'));
+    return new Set(Object.entries(overrides).filter(([, value]) => value === 'off').map(([name]) => name));
+};
+
+/**
+ * Skills claude.ai syncs down: `~/.claude/skills/synced/<bucket>/manifest.json` lists them, one
+ * bucket per account, the newest written being the signed-in one (an ASSUMPTION — two buckets here,
+ * the newer one's skills are the ones Claude Code 2.1.332 shows). A skill a plugin backs is
+ * registered as `<name>:<name>`, the rest by name.
+ */
+const scanSyncedSkills = (home: string): Found[] => {
+    const root = join(home, '.claude', 'skills', 'synced');
+    let newest: { dir: string; at: number; skills: unknown[] } | undefined;
+    for (const bucket of entriesOf(root)) {
+        if (bucket.startsWith('.')) continue;
+        let manifest: unknown;
+        try {
+            manifest = JSON.parse(readFileSync(join(root, bucket, 'manifest.json'), 'utf-8'));
+        } catch {
+            continue;
+        }
+        if (!isObject(manifest) || !Array.isArray(manifest.skills)) continue;
+        const at = typeof manifest.lastUpdated === 'number' ? manifest.lastUpdated : 0;
+        if (!newest || at > newest.at) newest = { dir: join(root, bucket), at, skills: manifest.skills };
+    }
+    if (!newest) return [];
+    const found: Found[] = [];
+    for (const skill of newest.skills) {
+        if (!isObject(skill) || typeof skill.name !== 'string' || !skill.name || skill.name.includes('/')) continue;
+        const dir = join(newest.dir, skill.name);
+        if (!isSkillDir(dir)) continue;
+        const name = skill.source === 'plugin' ? `${skill.name}:${skill.name}` : skill.name;
+        found.push({ name, file: join(dir, 'SKILL.md'), source: 'user' });
+    }
+    return found;
+};
+
 /** Command files of a plugin: `<installPath>/commands/<name>.md`. */
 const scanCommandFiles = (dir: string, source: CommandSource): Found[] =>
     entriesOf(dir)
@@ -209,18 +257,29 @@ const scanCommandFiles = (dir: string, source: CommandSource): Found[] =>
  * also holds uninstalled marketplace entries (514 of 710 on this machine) that
  * must not appear — and of those only the enabled ones.
  */
-const scanClaudePlugins = (home: string): Found[] => {
+const scanClaudePlugins = (home: string, projects: string[] = []): Found[] => {
     const installed = readJsonObject(join(home, '.claude', 'plugins', 'installed_plugins.json'), 'plugins');
     const enabled = enabledClaudePlugins(home);
+    // A project's settings turn its plugins on or off for sessions in it, over the user's.
+    const projectSwitches: Record<string, unknown> = {};
+    for (const folder of [...projects].reverse()) {
+        for (const file of projectSettingsFiles(folder)) Object.assign(projectSwitches, readJsonObject(file, 'enabledPlugins'));
+    }
+    const isOn = (key: string): boolean => (key in projectSwitches ? projectSwitches[key] === true : enabled.has(key));
     const names: Found[] = [];
     for (const [key, installs] of Object.entries(installed)) {
-        if (!enabled.has(key) || !Array.isArray(installs)) continue;
+        if (!isOn(key) || !Array.isArray(installs)) continue;
         // Key is `<plugin>@<marketplace>`; the command prefix is the plugin half.
         const plugin = key.split('@')[0];
         for (const install of installs) {
             const installPath = isObject(install) ? install.installPath : undefined;
             if (typeof installPath !== 'string' || !installPath) continue;
+            // A project install counts only for sessions in that project.
+            const projectPath = isObject(install) && install.scope === 'project' ? install.projectPath : undefined;
+            if (typeof projectPath === 'string' && !projects.includes(projectPath)) continue;
             const commands = [
+                // A plugin that is one skill keeps it at its root, registered as `/<plugin>:<plugin>`.
+                ...(isSkillDir(installPath) ? [{ name: plugin, file: join(installPath, 'SKILL.md'), source: 'plugin' as const }] : []),
                 ...scanSkillDir(join(installPath, 'skills'), false, 1, 'plugin'),
                 ...scanCommandFiles(join(installPath, 'commands'), 'plugin'),
             ];
@@ -228,6 +287,106 @@ const scanClaudePlugins = (home: string): Found[] => {
         }
     }
     return names;
+};
+
+/** The marketplace codex installs account-curated plugins into; a plugin there is on while its install marker is. */
+const CODEX_REMOTE_MARKETPLACE = 'openai-curated-remote';
+
+/** `[plugins."<plugin>@<marketplace>"]` tables of `~/.codex/config.toml` that say `enabled = true`. */
+const enabledCodexPlugins = (home: string): Set<string> => {
+    let text: string;
+    try {
+        text = readFileSync(join(home, '.codex', 'config.toml'), 'utf-8');
+    } catch {
+        return new Set();
+    }
+    const on = new Set<string>();
+    let table: string | undefined;
+    for (const line of text.split(/\r?\n/)) {
+        const header = /^\s*\[plugins\."([^"]+)"\]\s*(#.*)?$/.exec(line);
+        if (header) table = header[1];
+        else if (/^\s*\[/.test(line)) table = undefined;
+        else if (table && /^\s*enabled\s*=\s*true\s*(#.*)?$/.test(line)) on.add(table);
+    }
+    return on;
+};
+
+/** The most recently written version directory of a cached plugin. */
+const newestVersion = (pluginDir: string): string | undefined => {
+    let newest: { dir: string; mtimeMs: number } | undefined;
+    for (const entry of entriesOf(pluginDir)) {
+        if (entry.startsWith('.')) continue;
+        const dir = join(pluginDir, entry);
+        let stat;
+        try {
+            stat = statSync(dir);
+        } catch {
+            continue;
+        }
+        if (stat.isDirectory() && (!newest || stat.mtimeMs > newest.mtimeMs)) newest = { dir, mtimeMs: stat.mtimeMs };
+    }
+    return newest?.dir;
+};
+
+/**
+ * Codex plugin skills: `~/.codex/plugins/cache/<marketplace>/<plugin>/<version>/skills/<name>/SKILL.md`,
+ * invoked as `$<plugin>:<name>` (seen inserted by codex 0.178.0's `$` menu). A local plugin counts
+ * when config.toml enables it; an account-curated one while its install marker is there.
+ */
+const scanCodexPlugins = (home: string): Found[] => {
+    const cache = join(home, '.codex', 'plugins', 'cache');
+    const enabled = enabledCodexPlugins(home);
+    const found: Found[] = [];
+    for (const marketplace of entriesOf(cache)) {
+        if (marketplace.startsWith('.')) continue;
+        for (const plugin of entriesOf(join(cache, marketplace))) {
+            if (plugin.startsWith('.')) continue;
+            const pluginDir = join(cache, marketplace, plugin);
+            const on = marketplace === CODEX_REMOTE_MARKETPLACE
+                ? existsSync(join(pluginDir, '.codex-remote-plugin-install.json'))
+                : enabled.has(`${plugin}@${marketplace}`);
+            const version = on ? newestVersion(pluginDir) : undefined;
+            if (!version) continue;
+            for (const skill of scanSkillDir(join(version, 'skills'), false, 1, 'plugin')) {
+                found.push({ ...skill, name: `$${plugin}:${skill.name}`, plugin });
+            }
+        }
+    }
+    return found;
+};
+
+/** Codex custom prompts, `~/.codex/prompts/<name>.md`, run as `/prompts:<name>`. */
+const scanCodexPrompts = (home: string): Found[] =>
+    scanCommandFiles(join(home, '.codex', 'prompts'), 'user').map((found) => ({ ...found, name: `prompts:${found.name}` }));
+
+/**
+ * Folders whose own skills a session in `cwd` sees: `cwd` and its parents up to the repository
+ * root (the first holding `.git`), never `homeDir` or above — the home's skills are the user's,
+ * scanned already.
+ */
+const projectFolders = (cwd: string, homeDir: string): string[] => {
+    const folders: string[] = [];
+    for (let dir = cwd; dir !== homeDir && dir !== dirname(dir); dir = dirname(dir)) {
+        folders.push(dir);
+        if (existsSync(join(dir, '.git'))) break;
+    }
+    return folders;
+};
+
+/** Where each agent reads a project's own skills and commands, relative to a project folder. */
+const projectCommands = (agentKind: string, folder: string): Found[] => {
+    if (agentKind === 'claude') {
+        return [
+            ...scanSkillDir(join(folder, '.claude', 'skills'), false, 1, 'project'),
+            ...scanCommandFiles(join(folder, '.claude', 'commands'), 'project'),
+        ];
+    }
+    if (agentKind === 'codex') {
+        return [join(folder, '.agents', 'skills'), join(folder, '.codex', 'skills')].flatMap((dir) =>
+            scanSkillDir(dir, false, 1, 'project').map((skill) => ({ ...skill, name: `$${skill.name}` })),
+        );
+    }
+    return [];
 };
 
 /** Byte length of the serialized catalog — the cap the ws frame actually feels. */
@@ -241,13 +400,24 @@ const payloadBytes = (catalog: AgentCommandCatalog): number => Buffer.byteLength
  * pi legitimately appears in both.
  */
 /** One agent's commands found under `homeDir`, first of a name wins. */
-const scanAgent = (agentId: string, dirs: string[], homeDir: string): Found[] => {
+const scanAgent = (agentId: string, dirs: string[], homeDir: string, projects: string[] = []): Found[] => {
     const prefix = AGENT_SKILL_PREFIX[agentId] ?? '';
     const recursive = AGENT_SKILL_RECURSIVE.has(agentId);
     const found = dirs.flatMap((dir) =>
         scanSkillDir(join(homeDir, dir), recursive).map((skill) => ({ ...skill, name: `${prefix}${skill.name}` })),
     );
-    if (agentId === 'claude') found.push(...scanClaudePlugins(homeDir));
+    if (agentId === 'claude') {
+        found.push(...scanSyncedSkills(homeDir));
+        found.push(...scanCommandFiles(join(homeDir, '.claude', 'commands'), 'user'));
+        found.push(...scanClaudePlugins(homeDir, projects));
+        const off = skillsTurnedOff([join(homeDir, '.claude', 'settings.json'), ...projects.flatMap(projectSettingsFiles)]);
+        return firstOfEachName(found).filter((entry) => !off.has(entry.name));
+    }
+    if (agentId === 'codex') found.push(...scanCodexPlugins(homeDir), ...scanCodexPrompts(homeDir));
+    return firstOfEachName(found);
+};
+
+const firstOfEachName = (found: Found[]): Found[] => {
     const seen = new Set<string>();
     return found.filter((entry) => {
         if (seen.has(entry.name)) return false;
@@ -258,6 +428,17 @@ const scanAgent = (agentId: string, dirs: string[], homeDir: string): Found[] =>
 
 /** Descriptions already read, by file, kept while the file's mtime holds. */
 const descriptionCache = new Map<string, { mtimeMs: number; description: string | undefined }>();
+
+/** The label and description codex shows for a skill, from `agents/openai.yaml` beside its SKILL.md. */
+const codexInterface = (skillFile: string): { display?: string; description?: string } => {
+    let yaml: string;
+    try {
+        yaml = readFileSync(join(dirname(skillFile), 'agents', 'openai.yaml'), 'utf-8');
+    } catch {
+        return {};
+    }
+    return { display: yamlNestedField(yaml, 'interface', 'display_name'), description: yamlNestedField(yaml, 'interface', 'short_description') };
+};
 
 /** The description a command file declares, cut to the menu's length. Unreadable reads as none. */
 const describe = (file: string): string | undefined => {
@@ -284,12 +465,22 @@ const describe = (file: string): string | undefined => {
  * The menu one session of `agentKind` would show, with descriptions. Sealed to the asking phone
  * only — never put it in the device catalog.
  */
-export const commandsForSession = (agentKind: string, _cwd: string, homeDir: string): AgentMenuEntry[] => {
+export const commandsForSession = (agentKind: string, cwd: string, homeDir: string): AgentMenuEntry[] => {
     const dirs = AGENT_SKILL_DIRS[agentKind];
     if (!dirs) return [];
-    return scanAgent(agentKind, dirs, homeDir).map(({ name, file, source }) => {
-        const description = describe(file);
-        return description === undefined ? { name, source } : { name, description, source };
+    const folders = projectFolders(cwd, homeDir);
+    const project = folders.flatMap((folder) => projectCommands(agentKind, folder));
+    return firstOfEachName([...scanAgent(agentKind, dirs, homeDir, folders), ...project]).map(({ name, file, source, plugin }) => {
+        const shown = agentKind === 'codex' && file.endsWith('SKILL.md') ? codexInterface(file) : {};
+        const description = shown.description === undefined ? describe(file) : clip(shown.description);
+        // codex labels a plugin skill with no display name of its own as `<name> (<plugin>)`.
+        const display = shown.display ?? (plugin ? `${name.slice(plugin.length + 2)} (${plugin})` : undefined);
+        return {
+            name,
+            ...(description === undefined ? {} : { description }),
+            ...(display === undefined ? {} : { display }),
+            source,
+        };
     });
 };
 

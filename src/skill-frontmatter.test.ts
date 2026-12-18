@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clip, DESCRIPTION_MAX_CHARS, frontMatterField } from './skill-frontmatter.js';
+import { clip, DESCRIPTION_MAX_CHARS, frontMatterField, yamlNestedField } from './skill-frontmatter.js';
 
 const doc = (front: string, body = '# Title\n\nbody: not front matter\n') => `---\n${front}\n---\n${body}`;
 
@@ -46,6 +46,20 @@ describe('frontMatterField', () => {
 
     it('does not take a nested key of the same name', () => {
         expect(frontMatterField(doc('meta:\n  description: nested'), 'description')).toBeUndefined();
+    });
+});
+
+describe('yamlNestedField', () => {
+    const yaml = 'interface:\n  display_name: "Analytics Dashboard"\n  short_description: Create spreadsheets # note\npolicy:\n  display_name: other\n';
+
+    it('reads a key under its parent, quoted or plain', () => {
+        expect(yamlNestedField(yaml, 'interface', 'display_name')).toBe('Analytics Dashboard');
+        expect(yamlNestedField(yaml, 'interface', 'short_description')).toBe('Create spreadsheets');
+    });
+
+    it('does not read past the parent block or find a missing key', () => {
+        expect(yamlNestedField('interface:\n  icon: x\npolicy:\n  display_name: other\n', 'interface', 'display_name')).toBeUndefined();
+        expect(yamlNestedField('display_name: top\n', 'interface', 'display_name')).toBeUndefined();
     });
 });
 

@@ -130,6 +130,14 @@ describe('commands.request', () => {
         expect(answer.entries).toContainEqual({ name: 'deploy', description: 'Deploys api', source: 'project' });
     });
 
+    it("leaves the folder's own skills out while the file view is off there", async () => {
+        remember('claude');
+        skill(join(REPO, '.claude', 'skills'), 'deploy', 'Deploys api');
+        setFileView(repoRootOf(REPO) as string, false, 'project');
+        const answer = opened(await ask(commands()));
+        expect(answer.entries.map((e: { name: string }) => e.name)).not.toContain('deploy');
+    });
+
     it('answers a codex session with its sigils', async () => {
         remember('codex');
         skill(join(TMP, '.agents', 'skills'), 'ship', 'Ships it');

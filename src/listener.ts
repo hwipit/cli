@@ -1610,6 +1610,10 @@ const fileSearchAnswer = (asked: OpenedDiffRequest, requestId: string, sessionNa
     return { sealed: answer() };
 };
 
+/** How long the menu a first page scanned serves the pages after it. */
+const MENU_PAGES_MS = 30_000;
+const menuPages = new Map<string, { at: number; entries: AgentMenuEntry[] }>();
+
 /**
  * The sealed answer to `commands.request`: one page of the menu the session's agent would show in
  * its folder (`commandsForSession`), starting at `cursor`, as many entries as fit one sealed frame.
@@ -1620,12 +1624,23 @@ const commandsAnswer = (asked: OpenedDiffRequest, requestId: string, sessionName
     if (typeof cursor !== 'string' || !/^(0|[1-9]\d{0,5})$/.test(cursor)) return { error: 'bad_request' };
     const known = recallSession(sessionName);
     if (!known) return { error: 'unknown_session' };
+    // The first page scans; the pages after it read that same list, so a cursor neither skips nor repeats.
+    const kept = menuPages.get(sessionName);
     let entries: AgentMenuEntry[];
-    try {
-        entries = commandsForSession(known.agentKind, known.cwd, homedir());
-    } catch (err) {
-        log(`⧉ commands ${sessionName}: ${err instanceof Error ? err.message : err}`);
-        return { error: 'scan_failed' };
+    if (cursor !== '0' && kept && Date.now() - kept.at < MENU_PAGES_MS) {
+        entries = kept.entries;
+    } else {
+        // The folder's own skills are files of the session's repository: the file view switch covers them.
+        const root = repoRootOf(known.cwd);
+        const project = !(root && fileViewOffBy(root, process.env));
+        try {
+            entries = commandsForSession(known.agentKind, known.cwd, homedir(), { project });
+        } catch (err) {
+            log(`⧉ commands ${sessionName}: ${err instanceof Error ? err.message : err}`);
+            return { error: 'scan_failed' };
+        }
+        for (const [name, page] of menuPages) if (Date.now() - page.at >= MENU_PAGES_MS) menuPages.delete(name);
+        menuPages.set(sessionName, { at: Date.now(), entries });
     }
     const start = Number(cursor);
     if (start > entries.length) return { error: 'bad_request' };
@@ -1744,7 +1759,7 @@ const serveDiff = (req: DiffRequest, send: (data: Record<string, unknown>) => vo
     // comes before that — no key, an unadmitted one, the rate limit — read nothing, and a relay can repeat it
     // under made-up session names for free, which would write the log as fast as it came.
     const audit: FileViewAudit = { op: kind === 'tree' ? 'tree' : 'blob', deviceId: typeof req.deviceId === 'string' ? req.deviceId : '', session: sessionName, path: '', bytes: 0, masked: 0, opened: false };
-    // A request that turns out to be the session menu reads no file and is not written down.
+    // A request that turns out to be the session menu is not written down: it reads skill and settings files, not the repository's content.
     let audited = kind === 'tree' || kind === 'blob';
     const reply = (fields: { error: string } | { encrypted: SealedV2 }, written = audited): true => {
         if (written && audit.opened) logFileView(audit, 'error' in fields ? fields.error : 'ok');

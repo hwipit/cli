@@ -1,8 +1,9 @@
+import { execFileSync } from 'child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { commandsForSession, PAYLOAD_LIMIT_BYTES, scanAgentCommands } from './command-scan.js';
+import { commandsForSession, PAYLOAD_LIMIT_BYTES, PROJECT_ENTRIES_MAX, scanAgentCommands } from './command-scan.js';
 
 // Fixture tree mirrors the real skill layouts measured 2026-09-12:
 //   ~/.claude/skills/<name>/SKILL.md
@@ -478,5 +479,58 @@ describe('commandsForSession builtins', () => {
 
     it('keeps builtins out of the device catalog', () => {
         expect(scanAgentCommands(home).catalog.claude).toBeUndefined();
+    });
+});
+describe('commandsForSession against a hostile folder', () => {
+    it('never blocks on a FIFO where a settings or command file should be', () => {
+        const repo = join(home, 'repo');
+        mkdirSync(join(repo, '.git'), { recursive: true });
+        mkdirSync(join(repo, '.claude', 'commands'), { recursive: true });
+        execFileSync('mkfifo', [join(repo, '.claude', 'settings.json')]);
+        execFileSync('mkfifo', [join(repo, '.claude', 'commands', 'slow.md')]);
+        const menu = commandsForSession('claude', repo, home);
+        expect(menu).toContainEqual({ name: 'slow', source: 'project' });
+    });
+
+    it("turns off the folder's own skills its settings turn off", () => {
+        const repo = join(home, 'repo');
+        mkdirSync(join(repo, '.git'), { recursive: true });
+        skill(join(repo, '.claude', 'skills'), 'hidden');
+        skill(join(repo, '.claude', 'skills'), 'shown');
+        writeFileSync(join(repo, '.claude', 'settings.json'), JSON.stringify({ skillOverrides: { hidden: 'off' } }));
+        const tokens = commandsForSession('claude', repo, home).map((e) => e.name);
+        expect(tokens).toContain('shown');
+        expect(tokens).not.toContain('hidden');
+    });
+
+    it('cuts a codex display name to the menu length', () => {
+        const dir = join(home, '.agents', 'skills');
+        skill(dir, 'wide');
+        mkdirSync(join(dir, 'wide', 'agents'), { recursive: true });
+        writeFileSync(join(dir, 'wide', 'agents', 'openai.yaml'), `interface:\n  display_name: "${'W'.repeat(30_000)}"\n`);
+        const wide = commandsForSession('codex', home, home).find((e) => e.name === '$wide');
+        expect([...(wide?.display ?? '')]).toHaveLength(100);
+    });
+});
+describe('commandsForSession limits', () => {
+    it('drops a name with a control character', () => {
+        skill(join(home, '.claude', 'skills'), 'ok');
+        skill(join(home, '.claude', 'skills'), 'bad\u{1b}[201~name');
+        expect(commandsForSession('claude', home, home).filter((e) => e.source !== 'builtin').map((e) => e.name)).toEqual(['ok']);
+    });
+
+    it('takes at most PROJECT_ENTRIES_MAX entries from the session folders', () => {
+        const repo = join(home, 'repo');
+        mkdirSync(join(repo, '.git'), { recursive: true });
+        mkdirSync(join(repo, '.claude', 'commands'), { recursive: true });
+        for (let i = 0; i < PROJECT_ENTRIES_MAX + 50; i += 1) writeFileSync(join(repo, '.claude', 'commands', `c${i}.md`), 'x');
+        expect(commandsForSession('claude', repo, home).filter((e) => e.source === 'project')).toHaveLength(PROJECT_ENTRIES_MAX);
+    });
+
+    it('reads nothing of the folder when told the file view is off there', () => {
+        const repo = join(home, 'repo');
+        mkdirSync(join(repo, '.git'), { recursive: true });
+        skill(join(repo, '.claude', 'skills'), 'deploy');
+        expect(commandsForSession('claude', repo, home, { project: false }).map((e) => e.name)).not.toContain('deploy');
     });
 });

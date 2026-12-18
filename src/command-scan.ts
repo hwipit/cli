@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readdirSync, statSync } from 'fs';
 import { dirname, join } from 'path';
 import { AGENT_BUILTINS } from './agent-builtins.js';
 import { AGENT_SKILL_DIRS } from './agents.js';
@@ -175,11 +175,37 @@ const scanSkillDir = (dir: string, recursive = false, depth = 1, source: Command
 const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** Largest settings, manifest or skill file read for the menu; no real one comes near it. */
+const MENU_FILE_MAX_BYTES = 1024 * 1024;
+
+/**
+ * A small regular file's text, or undefined. Project folders are the session's repository, so a
+ * file there can be anything: opened without blocking and checked on the open descriptor, a FIFO
+ * or a device is never read (a read would stall the listener) and an outsized file is skipped.
+ */
+export const readSmallText = (file: string, maxBytes = MENU_FILE_MAX_BYTES): string | undefined => {
+    let fd: number;
+    try {
+        fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    } catch {
+        return undefined;
+    }
+    try {
+        const stat = fstatSync(fd);
+        if (!stat.isFile() || stat.size > maxBytes) return undefined;
+        return readFileSync(fd, 'utf-8');
+    } catch {
+        return undefined;
+    } finally {
+        closeSync(fd);
+    }
+};
+
 /** The object under `key` in a JSON file, or an empty one when the file is missing, not JSON, or holds another shape there. */
 const readJsonObject = (file: string, key: string): Record<string, unknown> => {
     let parsed: unknown;
     try {
-        parsed = JSON.parse(readFileSync(file, 'utf-8'));
+        parsed = JSON.parse(readSmallText(file) ?? '');
     } catch {
         return {};
     }
@@ -225,7 +251,7 @@ const scanSyncedSkills = (home: string): Found[] => {
         if (bucket.startsWith('.')) continue;
         let manifest: unknown;
         try {
-            manifest = JSON.parse(readFileSync(join(root, bucket, 'manifest.json'), 'utf-8'));
+            manifest = JSON.parse(readSmallText(join(root, bucket, 'manifest.json')) ?? '');
         } catch {
             continue;
         }
@@ -295,12 +321,8 @@ const CODEX_REMOTE_MARKETPLACE = 'openai-curated-remote';
 
 /** `[plugins."<plugin>@<marketplace>"]` tables of `~/.codex/config.toml` that say `enabled = true`. */
 const enabledCodexPlugins = (home: string): Set<string> => {
-    let text: string;
-    try {
-        text = readFileSync(join(home, '.codex', 'config.toml'), 'utf-8');
-    } catch {
-        return new Set();
-    }
+    const text = readSmallText(join(home, '.codex', 'config.toml'));
+    if (text === undefined) return new Set();
     const on = new Set<string>();
     let table: string | undefined;
     for (const line of text.split(/\r?\n/)) {
@@ -374,6 +396,12 @@ const projectFolders = (cwd: string, homeDir: string): string[] => {
     return folders;
 };
 
+/** Most entries the session folders add to one menu: a repository is not trusted to be small. */
+export const PROJECT_ENTRIES_MAX = 200;
+
+/** A name with a control character is not a token anyone types, and could end a bracketed paste early. */
+const isTypeable = (entry: Found): boolean => !/\p{Cc}/u.test(entry.name);
+
 /** Where each agent reads a project's own skills and commands, relative to a project folder. */
 const projectCommands = (agentKind: string, folder: string): Found[] => {
     if (agentKind === 'claude') {
@@ -420,24 +448,22 @@ const scanAgent = (agentId: string, dirs: string[], homeDir: string, projects: s
 
 const firstOfEachName = (found: Found[]): Found[] => {
     const seen = new Set<string>();
-    return found.filter((entry) => {
+    return found.filter(isTypeable).filter((entry) => {
         if (seen.has(entry.name)) return false;
         seen.add(entry.name);
         return true;
     });
 };
 
+const DESCRIPTION_CACHE_MAX = 4096;
+
 /** Descriptions already read, by file, kept while the file's mtime holds. */
 const descriptionCache = new Map<string, { mtimeMs: number; description: string | undefined }>();
 
 /** The label and description codex shows for a skill, from `agents/openai.yaml` beside its SKILL.md. */
 const codexInterface = (skillFile: string): { display?: string; description?: string } => {
-    let yaml: string;
-    try {
-        yaml = readFileSync(join(dirname(skillFile), 'agents', 'openai.yaml'), 'utf-8');
-    } catch {
-        return {};
-    }
+    const yaml = readSmallText(join(dirname(skillFile), 'agents', 'openai.yaml'));
+    if (yaml === undefined) return {};
     return { display: yamlNestedField(yaml, 'interface', 'display_name'), description: yamlNestedField(yaml, 'interface', 'short_description') };
 };
 
@@ -451,13 +477,11 @@ const describe = (file: string): string | undefined => {
     }
     const cached = descriptionCache.get(file);
     if (cached?.mtimeMs === mtimeMs) return cached.description;
-    let description: string | undefined;
-    try {
-        const declared = frontMatterField(readFileSync(file, 'utf-8'), 'description');
-        description = declared === undefined ? undefined : clip(declared);
-    } catch {
-        description = undefined;
-    }
+    const text = readSmallText(file);
+    const declared = text === undefined ? undefined : frontMatterField(text, 'description');
+    const description = declared === undefined ? undefined : clip(declared);
+    // Bounded: a listener runs for weeks and sees every skill file of every session folder.
+    if (descriptionCache.size >= DESCRIPTION_CACHE_MAX) descriptionCache.clear();
     descriptionCache.set(file, { mtimeMs, description });
     return description;
 };
@@ -466,12 +490,23 @@ const describe = (file: string): string | undefined => {
  * The menu one session of `agentKind` would show, with descriptions. Sealed to the asking phone
  * only — never put it in the device catalog.
  */
-export const commandsForSession = (agentKind: string, cwd: string, homeDir: string): AgentMenuEntry[] => {
+export const commandsForSession = (
+    agentKind: string,
+    cwd: string,
+    homeDir: string,
+    options: { project?: boolean } = {},
+): AgentMenuEntry[] => {
     const dirs = AGENT_SKILL_DIRS[agentKind];
     if (!dirs) return [];
-    const folders = projectFolders(cwd, homeDir);
-    const project = folders.flatMap((folder) => projectCommands(agentKind, folder));
-    const found = firstOfEachName([...scanAgent(agentKind, dirs, homeDir, folders), ...project]);
+    // `project: false` (the file view switched off there): nothing of the session's folder is read.
+    const folders = options.project === false ? [] : projectFolders(cwd, homeDir);
+    const project = folders
+        .flatMap((folder) => projectCommands(agentKind, folder))
+        .filter(isTypeable)
+        .slice(0, PROJECT_ENTRIES_MAX);
+    // The folder's settings can turn its own skills off too; Claude Code leaves them out of its menu.
+    const off = agentKind === 'claude' ? skillsTurnedOff([join(homeDir, '.claude', 'settings.json'), ...folders.flatMap(projectSettingsFiles)]) : new Set<string>();
+    const found = firstOfEachName([...scanAgent(agentKind, dirs, homeDir, folders), ...project]).filter((entry) => !off.has(entry.name));
     // The agent's own commands come last: a skill of the same name replaces the builtin, as in its menu.
     const taken = new Set(found.map((entry) => entry.name));
     const builtins: AgentMenuEntry[] = (AGENT_BUILTINS[agentKind]?.commands ?? [])
@@ -481,7 +516,8 @@ export const commandsForSession = (agentKind: string, cwd: string, homeDir: stri
         const shown = agentKind === 'codex' && file.endsWith('SKILL.md') ? codexInterface(file) : {};
         const description = shown.description === undefined ? describe(file) : clip(shown.description);
         // codex labels a plugin skill with no display name of its own as `<name> (<plugin>)`.
-        const display = shown.display ?? (plugin ? `${name.slice(plugin.length + 2)} (${plugin})` : undefined);
+        const label = shown.display ?? (plugin ? `${name.slice(plugin.length + 2)} (${plugin})` : undefined);
+        const display = label === undefined ? undefined : clip(label);
         return {
             name,
             ...(description === undefined ? {} : { description }),

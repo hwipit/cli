@@ -1239,7 +1239,9 @@ same visible set — files, and the directories they sit in — that answer what
 under the same switch. Its log line says `op=search` and the query's length, never the query.
 The session's `/` and `$` menu does too (`commands`, sealed): the agent's own commands (a table read
 off its menu for one agent version), the user's, synced and plugin skills and commands, and the
-session folder's own, each with the description its file declares (100 characters at most). The
+session folder's own (at most 200, and none while the file view is off for that project), each with
+the description its file declares (100 characters at most); a file there that is not a regular file
+is never read. The
 skill catalog the listener reports to the server for every phone keeps only names, as before; the
 descriptions and the folder's own skills travel sealed to the asking phone only.
 `hwip file-view off` stops it for the project (the repository root) and

@@ -362,6 +362,8 @@ const searchablePaths = (root: string, deadline: number): DiffResult<{ paths: Fi
     for (const dir of dirs) paths.push({ path: dir, type: 'dir' });
     const depth = (p: string) => p.split('/').length;
     paths.sort((a, b) => depth(a.path) - depth(b.path) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    // Only repositories searched in the last moment stay: the listener lives long and sessions come and go.
+    for (const [key, entry] of searchCache) if (Date.now() - entry.at >= FILE_SEARCH_CACHE_MS) searchCache.delete(key);
     searchCache.set(root, { at: Date.now(), paths });
     return { ok: true, paths };
 };

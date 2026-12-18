@@ -28,6 +28,8 @@ let markedShells = new Set<string>();
 const fakeTmux = (args: readonly string[]) => {
     const a = args[0] === '-S' ? args.slice(2) : args;
     tmuxCalls.push([...a]);
+    // New enough for `new-session -e`, which carries the renderer env a started agent gets.
+    if (a[0] === '-V') return { status: 0, stdout: 'tmux 3.5a\n', stderr: '' };
     if (a[0] === 'list-panes') {
         const rows = liveSessions
             .map((n, i) => [n, '0', '1700000000', '1700000000', '0', '0', `%${i}`, 'node', 'claude', '/tmp/proj', '1234', '', '', '', ''].join(FIELD_SEP))
@@ -82,6 +84,8 @@ vi.mock('child_process', async (importOriginal) => {
 
 const TMP = mkdtempSync(join(tmpdir(), 'hwip-resume-'));
 process.env.HOME = TMP;
+// A value the listener's own env sets wins (wrapper `agentLaunchEnv`): keep a developer's shell out of the argv below.
+delete process.env.CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN;
 process.env.XDG_STATE_HOME = join(TMP, 'state');
 /** A directory that really exists — the recorded cwd has to still be there. */
 const PROJECT_DIR = join(TMP, 'work', 'api');
@@ -155,7 +159,7 @@ describe('agent.session.resume.request — starting a session that ended', () =>
             const { reply } = ask();
 
             expect(newSessions()).toEqual([
-                ['new-session', '-d', '-s', 'hwip-api', '-c', PROJECT_DIR, 'claude'],
+                ['new-session', '-d', '-s', 'hwip-api', '-e', 'CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1', '-c', PROJECT_DIR, 'claude'],
             ]);
             expect(reply).toMatchObject({
                 subtype: 'agent.session.resume.result',
@@ -188,7 +192,7 @@ describe('agent.session.resume.request — starting a session that ended', () =>
             ask();
 
             expect(newSessions()).toEqual([
-                ['new-session', '-d', '-s', 'hwip-api', '-c', PROJECT_DIR, 'claude',
+                ['new-session', '-d', '-s', 'hwip-api', '-e', 'CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1', '-c', PROJECT_DIR, 'claude',
                     ';', 'set-option', '@hwip_project', 'api-main', ';', 'set-option', '@hwip_session_label', 'api'],
             ]);
         });
@@ -301,7 +305,7 @@ describe('agent.session.resume.request — naming the run', () => {
         const reply = ask({ agentKind: 'pi' });
 
         expect(reply).toMatchObject({ resumed: true });
-        expect(newSessions()[0]?.at(-1)).toBe('pi');
+        expect(newSessions()[0]?.slice(-3)).toEqual(['pi', '--tui-mode', 'regular']);
     });
 
     it('refuses a named agent this machine has no record of', () => {
@@ -391,7 +395,7 @@ describe('agent.session.resume.request — the conversation it last had', () => 
         remember('pi', 'some-id');
 
         expect(ask()).toMatchObject({ resumed: true });
-        expect(launched()).toEqual(['pi']);
+        expect(launched()).toEqual(['pi', '--tui-mode', 'regular']);
     });
 
     it('never puts a recorded conversation that is not an id into argv', () => {
@@ -606,23 +610,23 @@ describe('agent.session.resume.request — an agent that resumes by its id', () 
     it('resumes by its id: codex takes the rollout\'s thread id, not its file name', () => {
         write(join(TMP, '.codex', 'sessions', '2026', '10', '21', `${CODEX_ID}.jsonl`));
         expect(ask('codex', CODEX_ID)).toMatchObject({ resumed: true });
-        expect(launched()).toEqual(['codex', 'resume', UUID]);
+        expect(launched()).toEqual(['codex', '--no-alt-screen', 'resume', UUID]);
     });
 
     it('resumes by its id: codex starts fresh when the rollout is gone', () => {
         expect(ask('codex', CODEX_ID)).toMatchObject({ resumed: true });
-        expect(launched()).toEqual(['codex']);
+        expect(launched()).toEqual(['codex', '--no-alt-screen']);
     });
 
     it('resumes by its id: pi opens the session file the run wrote', () => {
         write(piFile);
         expect(ask('pi', PI_ID)).toMatchObject({ resumed: true });
-        expect(launched()).toEqual(['pi', '--session', piFile]);
+        expect(launched()).toEqual(['pi', '--tui-mode', 'regular', '--session', piFile]);
     });
 
     it('resumes by its id: pi starts fresh when the session file is gone', () => {
         expect(ask('pi', PI_ID)).toMatchObject({ resumed: true });
-        expect(launched()).toEqual(['pi']);
+        expect(launched()).toEqual(['pi', '--tui-mode', 'regular']);
     });
 
     it('resumes by its id: hermes takes the session id', () => {
@@ -634,13 +638,13 @@ describe('agent.session.resume.request — an agent that resumes by its id', () 
         const rollout = join(TMP, '.codex', 'sessions', '2026', '10', '21', `${CODEX_ID}.jsonl`);
         write(rollout);
         expect(ask('codex', CODEX_ID)).toMatchObject({ resumed: true });
-        expect(launched()).toEqual(['codex', 'resume', UUID]);
+        expect(launched()).toEqual(['codex', '--no-alt-screen', 'resume', UUID]);
 
         rmSync(rollout);
         tmuxCalls = [];
         liveSessions = [];
         expect(ask('codex', CODEX_ID)).toMatchObject({ resumed: true });
-        expect(launched()).toEqual(['codex']);
+        expect(launched()).toEqual(['codex', '--no-alt-screen']);
     });
 
     it('resumes by its id: gemini, which takes no id, starts fresh', () => {

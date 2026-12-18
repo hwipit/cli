@@ -491,7 +491,8 @@ block here.
    For the same reason the wrapper starts Claude Code on its classic
    renderer, pi with `--tui-mode regular` and Codex with `--no-alt-screen`,
    so their transcripts stay in tmux history and the phone pages back
-   through them a screen at a time.
+   through them a screen at a time. The listener starts a session the
+   phone asks for (a new one, or one picked up again) the same way.
 
    If a Hermes session disappears from the phone's picker, the cause is
    tmux having dropped the pane's `start_command`: all the listener sees

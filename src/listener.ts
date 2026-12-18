@@ -36,7 +36,7 @@ import { downloadUrlProblem, warnInsecureUrl } from './insecure-url.js';
 import { redactSecrets } from './redact.js';
 import { createByteBudget, FILE_VIEW_WINDOW_BYTES, FILE_VIEW_WINDOW_MS } from './file-view-budget.js';
 import { escapeLogUnsafe, fileViewOffBy } from './file-view-switch.js';
-import { listTree, readBlob } from './file-view.js';
+import { FILE_SEARCH_DEFAULT, FILE_SEARCH_MAX, FILE_SEARCH_QUERY_MAX_CHARS, listTree, readBlob, searchFiles } from './file-view.js';
 import { collectDiffFiles, collectFilePatch, DIFF_PAGE_MAX_BYTES, pagePatch, repoRootOf, type DiffBase } from './session-diff.js';
 import { legacyWsEnvNotice, resolveWsUrlDetailed, socketUrlWith, wsUrlProblem } from './ws-url.js';
 import {
@@ -1471,6 +1471,8 @@ type DiffKind = 'files' | 'file' | 'tree' | 'blob';
 /** The request as the phone sealed it. Every field is untrusted until checked. */
 interface OpenedDiffRequest {
     v?: unknown;
+    query?: unknown;
+    limit?: unknown;
     kind?: unknown;
     requestId?: unknown;
     base?: unknown;
@@ -1584,6 +1586,31 @@ const blobAnswer = (root: string, requestId: string, path: string, offset: numbe
 export const fileViewBytes = createByteBudget(FILE_VIEW_WINDOW_BYTES, FILE_VIEW_WINDOW_MS);
 
 /**
+ * The sealed answer to `files.search.request`: the session repository's visible paths (V6, what the file
+ * view lists) that answer an `@` query, best first. Same repository, switch and visible set as the file
+ * view; the query itself is never written to the log.
+ */
+const fileSearchAnswer = (asked: OpenedDiffRequest, requestId: string, sessionName: string, audit: FileViewAudit): { sealed: object } | { error: string } => {
+    const { query } = asked;
+    if (typeof query !== 'string' || [...query].length > FILE_SEARCH_QUERY_MAX_CHARS || /\p{Cc}/u.test(query)) return { error: 'bad_request' };
+    const limit = asked.limit === undefined ? FILE_SEARCH_DEFAULT : asked.limit;
+    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > FILE_SEARCH_MAX) return { error: 'bad_request' };
+    audit.path = `<query of ${[...query].length} chars>`;
+    const repo = repoForSession(sessionName);
+    if ('error' in repo) return repo;
+    if (fileViewOffBy(repo.root, process.env)) return { error: 'file_view_off' };
+    const found = searchFiles(repo.root, query, limit);
+    if (!found.ok) return { error: found.error };
+    let { entries, truncated } = found;
+    const answer = () => ({ v: 1, kind: 'files.search.result', requestId, entries, truncated });
+    while (entries.length > 0 && jsonBytes(answer()) > DIFF_SEALED_MAX_BYTES) {
+        entries = entries.slice(0, Math.floor(entries.length / 2));
+        truncated = true;
+    }
+    return { sealed: answer() };
+};
+
+/**
  * The sealed answer to `commands.request`: one page of the menu the session's agent would show in
  * its folder (`commandsForSession`), starting at `cursor`, as many entries as fit one sealed frame.
  * `next` is the cursor of the page after it, absent on the last.
@@ -1615,7 +1642,7 @@ const commandsAnswer = (asked: OpenedDiffRequest, requestId: string, sessionName
 
 /** What V12 writes down about one file-view request. Filled in as the request is checked and read; the log line is cut from it when it is answered. */
 interface FileViewAudit {
-    op: 'tree' | 'blob';
+    op: 'tree' | 'blob' | 'search';
     deviceId: string;
     session: string;
     path: string;
@@ -1746,6 +1773,11 @@ const serveDiff = (req: DiffRequest, send: (data: Record<string, unknown>) => vo
         if (kind === 'tree' && asked.kind === 'commands.request') {
             audited = false;
             return commandsAnswer(asked, requestId, sessionName);
+        }
+        // So does the @-file search, written down like any file-view request.
+        if (kind === 'tree' && asked.kind === 'files.search.request') {
+            audit.op = 'search';
+            return fileSearchAnswer(asked, requestId, sessionName, audit);
         }
         if (asked.kind !== `${kind}.request`) return { error: 'bad_request' };
         if (kind === 'tree' || kind === 'blob') return fileViewAnswer(kind, asked, requestId, sessionName, audit);

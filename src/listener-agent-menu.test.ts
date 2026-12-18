@@ -23,6 +23,7 @@ delete process.env.HWIP_FILE_VIEW;
 
 const { handleFileTreeRequest, handleFileBlobRequest, computeListenerDeviceId, setSubscriberTrust } = await import('./listener.js');
 const { setFileView } = await import('./file-view-switch.js');
+const { repoRootOf } = await import('./session-diff.js');
 const { getDevicePublicKey, initDeviceCrypto } = await import('./crypto.js');
 const { trustEveryKey } = await import('../tests/helpers/trust.js');
 const { rememberSessions } = await import('./session-registry.js');
@@ -86,7 +87,6 @@ beforeEach(() => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     sent = [];
     setSubscriberTrust(trustEveryKey);
-    setFileView(REPO, undefined);
     rmSync(join(TMP, 'state'), { recursive: true, force: true });
     rmSync(join(TMP, '.claude'), { recursive: true, force: true });
     rmSync(join(TMP, '.agents'), { recursive: true, force: true });
@@ -176,5 +176,67 @@ describe('commands.request', () => {
         expect((await ask(onBlob, handleFileBlobRequest)).error).toBe('bad_request');
         const tree = opened(await ask(frame({ v: 1, kind: 'tree.request', requestId: 'r2', path: '' }, 'agent.diff.tree.request', 'r2')));
         expect(tree.kind).toBe('tree.result');
+    });
+});
+describe('files.search.request', () => {
+    const search = (query: unknown, extra: Record<string, unknown> = {}, requestId = 'r1') =>
+        frame({ v: 1, kind: 'files.search.request', requestId, query, ...extra }, 'agent.diff.tree.request', requestId);
+    const paths = (answer: Record<string, any>) => answer.entries.map((e: { path: string }) => e.path);
+
+    it('answers visible paths that match, sealed on the tree result frame, nothing in the clear', async () => {
+        remember('claude');
+        const reply = await ask(search('butt'));
+        expect(reply.subtype).toBe('agent.diff.tree.result');
+        expect(Object.keys(reply).every((k) => ALLOWED_FRAME_KEYS.has(k))).toBe(true);
+        expect(JSON.stringify({ ...reply, encrypted: undefined })).not.toContain('Button');
+        const answer = opened(reply);
+        expect(answer).toMatchObject({ v: 1, kind: 'files.search.result', requestId: 'r1', truncated: false });
+        expect(answer.entries).toContainEqual({ path: 'src/components/Button.tsx', type: 'file' });
+    });
+
+    it('finds untracked files and directories, never ignored files or .git', async () => {
+        remember('claude');
+        expect(paths(opened(await ask(search('new'))))).toContain('src/new.ts');
+        expect(opened(await ask(search('comp', {}, 'r2'))).entries).toContainEqual({ path: 'src/components', type: 'dir' });
+        expect(paths(opened(await ask(search('ignored', {}, 'r3'))))).toEqual([]);
+        expect(paths(opened(await ask(search('HEAD', {}, 'r4'))))).toEqual([]);
+    });
+
+    it('ranks a name that starts with the query first', async () => {
+        remember('claude');
+        write(REPO, 'docs/reindex.md', 'x\n');
+        expect(paths(opened(await ask(search('index'))))[0]).toBe('src/index.ts');
+    });
+
+    it('returns at most limit paths and says there were more', async () => {
+        remember('claude');
+        const answer = opened(await ask(search('', { limit: 2 })));
+        expect(answer.entries).toHaveLength(2);
+        expect(answer.truncated).toBe(true);
+    });
+
+    it('refuses a query or limit it will not take', async () => {
+        remember('claude');
+        expect((await ask(search(42))).error).toBe('bad_request');
+        expect((await ask(search('a\nb', {}, 'r2'))).error).toBe('bad_request');
+        expect((await ask(search('x'.repeat(201), {}, 'r3'))).error).toBe('bad_request');
+        expect((await ask(search('a', { limit: 0 }, 'r4'))).error).toBe('bad_request');
+        expect((await ask(search('a', { limit: 51 }, 'r5'))).error).toBe('bad_request');
+    });
+
+    it('obeys the file view switch', async () => {
+        remember('claude');
+        setFileView(repoRootOf(REPO) as string, false, 'project');
+        expect((await ask(search('index'))).error).toBe('file_view_off');
+    });
+
+    it('writes the search to the log without the query text', async () => {
+        remember('claude');
+        const logs: string[] = [];
+        vi.mocked(console.log).mockImplementation((...args: unknown[]) => { logs.push(args.join(' ')); });
+        await ask(search('very-private-query'));
+        const line = logs.find((l) => l.includes('file-view:'));
+        expect(line).toContain('op=search');
+        expect(logs.join('\n')).not.toContain('very-private-query');
     });
 });

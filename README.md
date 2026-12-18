@@ -1233,6 +1233,15 @@ how it ended, never any content (names are written so a control character in
 one cannot start or redraw a line). It stays on this computer, nothing is
 pushed anywhere, and `hwip file-view log` prints the last 50 (the log rotates at 5 MB and keeps one
 older copy, which `log` reads when the current one has fewer).
+
+The phone's `@` file search rides the same channel (`files.search`, sealed both ways): the paths of the
+same visible set — files, and the directories they sit in — that answer what the user typed, at most 50,
+under the same switch. Its log line says `op=search` and the query's length, never the query.
+The session's `/` and `$` menu does too (`commands`, sealed): the agent's own commands (a table read
+off its menu for one agent version), the user's, synced and plugin skills and commands, and the
+session folder's own, each with the description its file declares (100 characters at most). The
+skill catalog the listener reports to the server for every phone keeps only names, as before; the
+descriptions and the folder's own skills travel sealed to the asking phone only.
 `hwip file-view off` stops it for the project (the repository root) and
 `hwip file-view off --global` for every project; the listener answers
 `file_view_off`. A switch file that cannot be read counts as off, and

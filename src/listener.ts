@@ -142,7 +142,7 @@ import { createLanPublisher } from './lan-endpoint.js';
 import { LAN_LANDED_IV, startLanReceiver } from './lan-receiver.js';
 import { createLanTransfer, type LanTransfer } from './lan-transfer.js';
 import { createDeviceKeyRegistration, type DeviceKeyRegistration } from './device-presence.js';
-import { PAYLOAD_LIMIT_BYTES, scanAgentCommands, type AgentCommandCatalog, type ScanResult } from './command-scan.js';
+import { commandsForSession, PAYLOAD_LIMIT_BYTES, scanAgentCommands, type AgentCommandCatalog, type AgentMenuEntry, type ScanResult } from './command-scan.js';
 import { hashListenerId, readMachineId, readStickyListenerId, rememberListenerId } from './listener-device-id.js';
 import { createPaneFitter, lastClientUse, macosLastKeyAt, releaseStaleFits } from './pane-fit.js';
 import { log, silenceListenerLog } from './listener-log.js';
@@ -1583,6 +1583,36 @@ const blobAnswer = (root: string, requestId: string, path: string, offset: numbe
 /** D6: how much file content each session has read in the current window (blob text pages only). */
 export const fileViewBytes = createByteBudget(FILE_VIEW_WINDOW_BYTES, FILE_VIEW_WINDOW_MS);
 
+/**
+ * The sealed answer to `commands.request`: one page of the menu the session's agent would show in
+ * its folder (`commandsForSession`), starting at `cursor`, as many entries as fit one sealed frame.
+ * `next` is the cursor of the page after it, absent on the last.
+ */
+const commandsAnswer = (asked: OpenedDiffRequest, requestId: string, sessionName: string): { sealed: object } | { error: string } => {
+    const cursor = asked.cursor === undefined ? '0' : asked.cursor;
+    if (typeof cursor !== 'string' || !/^(0|[1-9]\d{0,5})$/.test(cursor)) return { error: 'bad_request' };
+    const known = recallSession(sessionName);
+    if (!known) return { error: 'unknown_session' };
+    let entries: AgentMenuEntry[];
+    try {
+        entries = commandsForSession(known.agentKind, known.cwd, homedir());
+    } catch (err) {
+        log(`⧉ commands ${sessionName}: ${err instanceof Error ? err.message : err}`);
+        return { error: 'scan_failed' };
+    }
+    const start = Number(cursor);
+    if (start > entries.length) return { error: 'bad_request' };
+    const answer = (page: AgentMenuEntry[]) => {
+        const end = start + page.length;
+        return { v: 1, kind: 'commands.result', requestId, agentKind: known.agentKind, total: entries.length, entries: page, ...(end < entries.length ? { next: String(end) } : {}) };
+    };
+    let page = entries.slice(start);
+    while (page.length > 0 && jsonBytes(answer(page)) > DIFF_SEALED_MAX_BYTES) page = page.slice(0, Math.floor(page.length / 2));
+    // A single entry is at most a 100-character description and a name: it always fits.
+    if (page.length === 0 && start < entries.length) return { error: 'too_large' };
+    return { sealed: answer(page) };
+};
+
 /** What V12 writes down about one file-view request. Filled in as the request is checked and read; the log line is cut from it when it is answered. */
 interface FileViewAudit {
     op: 'tree' | 'blob';
@@ -1687,7 +1717,8 @@ const serveDiff = (req: DiffRequest, send: (data: Record<string, unknown>) => vo
     // comes before that — no key, an unadmitted one, the rate limit — read nothing, and a relay can repeat it
     // under made-up session names for free, which would write the log as fast as it came.
     const audit: FileViewAudit = { op: kind === 'tree' ? 'tree' : 'blob', deviceId: typeof req.deviceId === 'string' ? req.deviceId : '', session: sessionName, path: '', bytes: 0, masked: 0, opened: false };
-    const audited = kind === 'tree' || kind === 'blob';
+    // A request that turns out to be the session menu reads no file and is not written down.
+    let audited = kind === 'tree' || kind === 'blob';
     const reply = (fields: { error: string } | { encrypted: SealedV2 }, written = audited): true => {
         if (written && audit.opened) logFileView(audit, 'error' in fields ? fields.error : 'ok');
         send({ ...frame, ...fields });
@@ -1710,7 +1741,13 @@ const serveDiff = (req: DiffRequest, send: (data: Record<string, unknown>) => vo
         audit.opened = true;
         // The seal binds the session, not this request: the request inside must be the one the frame names.
         if (typeof asked !== 'object' || asked === null) return { error: 'bad_request' };
-        if (asked.v !== 1 || asked.kind !== `${kind}.request` || asked.requestId !== requestId) return { error: 'bad_request' };
+        if (asked.v !== 1 || asked.requestId !== requestId) return { error: 'bad_request' };
+        // The session menu rides the tree frame — the relay forwards its answer — told apart by the sealed kind only.
+        if (kind === 'tree' && asked.kind === 'commands.request') {
+            audited = false;
+            return commandsAnswer(asked, requestId, sessionName);
+        }
+        if (asked.kind !== `${kind}.request`) return { error: 'bad_request' };
         if (kind === 'tree' || kind === 'blob') return fileViewAnswer(kind, asked, requestId, sessionName, audit);
         if (asked.base !== 'head' && asked.base !== 'default') return { error: 'bad_request' };
         const base: DiffBase = asked.base;

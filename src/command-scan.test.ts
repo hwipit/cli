@@ -334,7 +334,7 @@ describe('commandsForSession', () => {
 
     it('keeps the agent sigil in the token', () => {
         skill(join(home, '.agents', 'skills'), 'ship', described('Ships it'));
-        expect(commandsForSession('codex', home, home)).toEqual([{ name: '$ship', description: 'Ships it', source: 'user' }]);
+        expect(commandsForSession('codex', home, home).filter((e) => e.source !== 'builtin')).toEqual([{ name: '$ship', description: 'Ships it', source: 'user' }]);
     });
 
     it('reads a description again once its file changes', () => {
@@ -412,7 +412,7 @@ describe('commandsForSession sources', () => {
         writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ skillOverrides: { pdf: 'off', hig: 'user-invocable-only' } }));
         skill(join(home, '.claude', 'skills'), 'pdf');
         skill(join(home, '.claude', 'skills'), 'hig');
-        expect(tokens(commandsForSession('claude', home, home))).toEqual(['hig']);
+        expect(tokens(commandsForSession('claude', home, home).filter((e) => e.source !== 'builtin'))).toEqual(['hig']);
         expect(names(scanAgentCommands(home).catalog.claude)).toEqual(['hig']);
     });
 
@@ -451,5 +451,32 @@ describe('commandsForSession sources', () => {
     it('lists codex prompts as prompts:<name>', () => {
         write(join(home, '.codex', 'prompts', 'triage.md'), described('Triage an issue'));
         expect(commandsForSession('codex', home, home)).toContainEqual({ name: 'prompts:triage', description: 'Triage an issue', source: 'user' });
+    });
+});
+describe('commandsForSession builtins', () => {
+    it("lists the agent's own commands last, as builtins with a description", () => {
+        const menu = commandsForSession('claude', home, home);
+        const clear = menu.find((e) => e.name === 'clear');
+        expect(clear?.source).toBe('builtin');
+        expect(clear?.description).toBeTruthy();
+        expect(menu.every((e) => e.source === 'builtin')).toBe(true);
+        expect(commandsForSession('codex', home, home).map((e) => e.name)).toContain('status');
+    });
+
+    it('lets a skill of the same name replace the builtin', () => {
+        skill(join(home, '.claude', 'skills'), 'review', '---\ndescription: My review\n---\n');
+        const reviews = commandsForSession('claude', home, home).filter((e) => e.name === 'review');
+        expect(reviews).toEqual([{ name: 'review', description: 'My review', source: 'user' }]);
+    });
+
+    it('never offers a command that ends the session', () => {
+        for (const agent of ['claude', 'codex']) {
+            const tokens = commandsForSession(agent, home, home).map((e) => e.name);
+            expect(tokens.filter((t) => ['exit', 'quit', 'logout'].includes(t))).toEqual([]);
+        }
+    });
+
+    it('keeps builtins out of the device catalog', () => {
+        expect(scanAgentCommands(home).catalog.claude).toBeUndefined();
     });
 });

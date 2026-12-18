@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
 import { dirname, join } from 'path';
+import { AGENT_BUILTINS } from './agent-builtins.js';
 import { AGENT_SKILL_DIRS } from './agents.js';
 import { clip, frontMatterField, yamlNestedField } from './skill-frontmatter.js';
 
@@ -470,7 +471,13 @@ export const commandsForSession = (agentKind: string, cwd: string, homeDir: stri
     if (!dirs) return [];
     const folders = projectFolders(cwd, homeDir);
     const project = folders.flatMap((folder) => projectCommands(agentKind, folder));
-    return firstOfEachName([...scanAgent(agentKind, dirs, homeDir, folders), ...project]).map(({ name, file, source, plugin }) => {
+    const found = firstOfEachName([...scanAgent(agentKind, dirs, homeDir, folders), ...project]);
+    // The agent's own commands come last: a skill of the same name replaces the builtin, as in its menu.
+    const taken = new Set(found.map((entry) => entry.name));
+    const builtins: AgentMenuEntry[] = (AGENT_BUILTINS[agentKind]?.commands ?? [])
+        .filter((command) => !taken.has(command.name))
+        .map((command) => ({ name: command.name, description: clip(command.description), source: 'builtin' }));
+    return [...found.map(({ name, file, source, plugin }) => {
         const shown = agentKind === 'codex' && file.endsWith('SKILL.md') ? codexInterface(file) : {};
         const description = shown.description === undefined ? describe(file) : clip(shown.description);
         // codex labels a plugin skill with no display name of its own as `<name> (<plugin>)`.
@@ -481,7 +488,7 @@ export const commandsForSession = (agentKind: string, cwd: string, homeDir: stri
             ...(display === undefined ? {} : { display }),
             source,
         };
-    });
+    }), ...builtins];
 };
 
 export const scanAgentCommands = (homeDir: string): ScanResult => {

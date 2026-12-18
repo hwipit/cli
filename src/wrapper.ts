@@ -150,6 +150,12 @@ export const agentLaunchArgs = (agentKind: string | undefined, extra: string[]):
 const launchEnvArgs = (launchEnv: Record<string, string>, tmuxVersion: string): string[] =>
     sessionEnvSupported(tmuxVersion) ? Object.entries(launchEnv).flatMap(([name, value]) => ['-e', `${name}=${value}`]) : [];
 
+/** `agentLaunchEnv` as `new-session -e` flags and `agentLaunchArgs`, for a launch that starts the agent in a new tmux session. */
+export const agentTmuxLaunch = (agentKind: string, extra: readonly string[], env: NodeJS.ProcessEnv): { envArgs: string[]; args: string[] } => ({
+    envArgs: launchEnvArgs(agentLaunchEnv(agentKind, env), installedTmuxVersion()),
+    args: agentLaunchArgs(agentKind, [...extra]),
+});
+
 /** `tmux -V` says 3.2 or later (`new-session -e`); a development build (`next-3.7`, `master`) is newer. */
 const sessionEnvSupported = (version: string): boolean => {
     if (/\b(master|next-)/.test(version)) return true;

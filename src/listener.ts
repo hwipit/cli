@@ -152,7 +152,7 @@ import {
     subagentTranscriptFor, tmuxTargetFor, type PaneInfo,
 } from './tmux-pane.js';
 import { liveRunIdOf, liveSessionNames, liveTmuxRuns, sessionExists, sessionLiveness } from './tmux-liveness.js';
-import { familyNames, startShellSession } from './wrapper.js';
+import { agentTmuxLaunch, familyNames, startShellSession } from './wrapper.js';
 import { noteRunSeqs, runSeqsByRun, runSeqsKey, type RunSeqs } from './run-seqs.js';
 import { FlagValueError, flagOn } from './args.js';
 import { listSchedules, readScheduleState, removeSchedule, writeScheduleState } from './schedule.js';
@@ -2417,12 +2417,14 @@ export const handleSessionResumeRequest = (
             ? [';', 'set-option', SESSION_PROJECT_OPTION, known.project, ';', 'set-option', SESSION_LABEL_OPTION, known.label]
             : [];
         const conversation = fresh ? null : resumableConversation(agent, known);
+        // The renderer flags `hwip <agent>` uses, so the transcript stays in tmux history.
+        const launch = agentTmuxLaunch(agent.kind, conversation?.args ?? [], process.env);
         // tmux gives the new pane this client's PATH. A login service's PATH has none
         // of the agent directories, so they go on as schedule launches add them —
         // otherwise the agent is not found and the session ends as it starts.
         const started = spawnSync(
             'tmux',
-            tmuxArgs(['new-session', '-d', '-s', target, '-c', known.cwd, agent.binary, ...(conversation?.args ?? []), ...sidecar]),
+            tmuxArgs(['new-session', '-d', '-s', target, ...launch.envArgs, '-c', known.cwd, agent.binary, ...launch.args, ...sidecar]),
             { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PATH: withAgentDirs(process.env.PATH) } },
         );
         if (started.status !== 0) {

@@ -96,6 +96,8 @@ describe('runRemoteHook (ADR-0002, gemini/codex)', () => {
         const out = runRemoteHook('codex', stdin('check the deploy', cwd), TWO_WAY, () => NOW);
         const parsed = JSON.parse(out!) as { hookSpecificOutput: { hookEventName: string } };
         expect(parsed.hookSpecificOutput.hookEventName).toBe('UserPromptSubmit');
+        expect(contextOf(out)).toContain('Enter sticky REMOTE');
+        expect(contextOf(out)).not.toContain('Ask questions at the terminal or in prose');
     });
 
     it('HWIP_HOOK_ID unset → one-way conversion CTA, no two-way claim', () => {
@@ -318,15 +320,23 @@ describe('runRemoteHook (ADR-0002, gemini/codex)', () => {
     // No marker means the user's own keyboard — a phone answer comes back as a
     // tool_result and never reaches a prompt hook. So they are back, and the
     // session leaves REMOTE instead of answering the terminal with a phone loop.
-    it('state alive but no marker → the exit note, and the state is cleared', () => {
+    it.each(['codex', 'gemini'] as const)('%s returns questions to the terminal and clears REMOTE', (agent) => {
         const cwd = '/proj/sticky';
         seedState(cwd);
-        const ctx = contextOf(runRemoteHook('gemini', stdin('typed at the terminal', cwd), TWO_WAY, () => NOW));
+        const ctx = contextOf(runRemoteHook(agent, stdin('typed at the terminal', cwd), TWO_WAY, () => NOW));
         expect(ctx).toContain('LEFT sticky REMOTE mode');
         expect(ctx).not.toContain('arrived from the user');
+        expect(ctx).toContain('Ask questions at the terminal or in prose');
+        expect(ctx).not.toContain('ask it with `hwip_ask`');
         expect(existsSync(statePath(cwd))).toBe(false);
-        // Said once: with the state gone, later terminal turns cost nothing.
-        expect(runRemoteHook('gemini', stdin('and another one', cwd), TWO_WAY, () => NOW)).toBeNull();
+        // Codex can retain the phone instructions even when disk state is gone.
+        if (agent === 'codex') {
+            const next = contextOf(runRemoteHook(agent, stdin('and another one', cwd), TWO_WAY, () => NOW));
+            expect(next).toContain('Ask questions at the terminal or in prose');
+            expect(next).not.toContain('LEFT sticky');
+            return;
+        }
+        expect(runRemoteHook(agent, stdin('and another one', cwd), TWO_WAY, () => NOW)).toBeNull();
     });
 
     // Ambiguous evidence: the digest missing does not mean the user typed —

@@ -49,34 +49,12 @@ export interface InventoryOffload {
  *  one-at-a-time, so this bounds how long a hang can hold the inventory. */
 export const COLLECT_TIMEOUT_MS = 20_000;
 
-/**
- * Consecutive timed-out sweeps before the offload stops using workers.
- *
- * A sweep that overruns is terminated, and the next one starts a fresh worker
- * from nothing — so on a host where a cold sweep cannot finish inside the
- * timeout, retrying forever means the daemon never reports at all. Reporting
- * slowly beats not reporting, and in-thread is exactly "slowly". Three in a row
- * rather than one, so a single slow moment (a load spike, a machine waking) does
- * not cost the offload straight away; the streak resets on any answered sweep.
- */
+// A slow host can repeatedly lose all progress to the cold worker timeout.
+// Give the worker longer without moving blocking tmux calls onto the socket
+// thread. A wedged sweep still has a deadline (two minutes by default).
 export const MAX_CONSECUTIVE_TIMEOUTS = 3;
-
-/**
- * How long timed-out sweeps run in-thread before a worker is tried again.
- *
- * This used to be forever, which inverted the whole point of the offload: a
- * load spike long enough to overrun three sweeps left the daemon running the
- * blocking sweep on its own event loop for the rest of its life. Measured
- * 2026-09-18 on this Mac — after the switch, a `setInterval(5_000)` fired at a
- * median of 28.5 s, the WebSocket read loop went with it, and the heartbeat
- * killed a healthy socket every 1-3 minutes.
- *
- * The load that overruns a sweep passes; the give-up must pass with it. Five
- * minutes is long enough that a busy stretch is not spent respawning workers
- * into the same wall, short enough that the degraded state is measured in
- * minutes rather than days.
- */
-export const IN_THREAD_COOLDOWN_MS = 5 * 60_000;
+const SLOW_HOST_WINDOW_MS = 5 * 60_000;
+const SLOW_HOST_FACTOR = 6;
 
 /**
  * A live worker and the sweep ids it still owes an answer for.
@@ -88,6 +66,7 @@ export const IN_THREAD_COOLDOWN_MS = 5 * 60_000;
 interface Live {
     w: Worker;
     owed: Set<number>;
+    sweep?: Promise<CollectResult>;
 }
 
 interface Pending {
@@ -103,7 +82,7 @@ export const startInventoryOffload = (
     /** Overridable so a test can exercise the timeout path without waiting 20s. */
     timeoutMs: number = COLLECT_TIMEOUT_MS,
     /** Overridable for the same reason as `timeoutMs`. */
-    cooldownMs: number = IN_THREAD_COOLDOWN_MS,
+    cooldownMs: number = SLOW_HOST_WINDOW_MS,
 ): InventoryOffload => {
     let worker: Live | null = null;
     let closed = false;
@@ -111,8 +90,8 @@ export const startInventoryOffload = (
     let everReplied = false;
     /** Set when workers are given up on for good — a worker that never worked. */
     let inThreadOnly = false;
-    /** While `Date.now()` is under this, timed-out sweeps run in-thread instead. */
-    let inThreadUntil = 0;
+    /** Deadline for using the longer worker timeout. */
+    let slowUntil = 0;
     let nextId = 0;
     /** Timed-out sweeps since the last answered one. */
     let consecutiveTimeouts = 0;
@@ -158,7 +137,8 @@ export const startInventoryOffload = (
             else p.resolve(msg.result as CollectResult);
         });
         w.on('error', (err) => {
-            if (worker === live) worker = null;
+            if (worker !== live) return; // A retired worker cannot fail its replacement.
+            worker = null;
             // Reported here, so the exit that follows is this same death and not
             // a second one. An id leaves `owed` the moment its sweep is settled,
             // whatever settled it — that is the invariant the exit handler reads.
@@ -184,43 +164,42 @@ export const startInventoryOffload = (
 
     const collect = (): Promise<CollectResult> => {
         if (closed || inThreadOnly) return Promise.resolve(inThread());
-        if (inThreadUntil > 0) {
-            if (Date.now() < inThreadUntil) return Promise.resolve(inThread());
-            inThreadUntil = 0;
-            // One strike, not three. The first degrade spends three sweeps
-            // finding out the host is too slow, and each of those costs a whole
-            // `timeoutMs` with no inventory at all (the caller skips the cycle
-            // and gates the next sweep behind this one). Paying that again on
-            // every cooldown expiry, on a host that is still loaded, is the
-            // "not reporting" this module exists to avoid.
+        // The poll guard belongs to one socket. A reconnect can arrive while
+        // its predecessor is still waiting. Share that sweep and its deadline.
+        if (worker?.sweep) return worker.sweep;
+        if (slowUntil > 0 && Date.now() >= slowUntil) {
+            slowUntil = 0;
+            // A single failed probe restores the longer budget.
             consecutiveTimeouts = MAX_CONSECUTIVE_TIMEOUTS - 1;
-            log('inventory: trying the worker again');
+            log('inventory: trying the normal worker timeout again');
         }
+        const budgetMs = slowUntil > 0 ? timeoutMs * SLOW_HOST_FACTOR : timeoutMs;
         worker ??= spawn();
         const live = worker;
         const id = ++nextId;
-        return new Promise<CollectResult>((resolve, reject) => {
+        live.sweep = new Promise<CollectResult>((resolve, reject) => {
             const timer = setTimeout(() => {
                 pending.delete(id);
                 // Settled here, so the terminate below is a death we caused and
                 // this worker's exit must not be reported as a failure.
                 live.owed.delete(id);
                 consecutiveTimeouts += 1;
-                if (consecutiveTimeouts >= MAX_CONSECUTIVE_TIMEOUTS && !inThreadOnly && inThreadUntil === 0) {
-                    inThreadUntil = Date.now() + cooldownMs;
+                if (consecutiveTimeouts >= MAX_CONSECUTIVE_TIMEOUTS && !inThreadOnly && slowUntil === 0) {
+                    slowUntil = Date.now() + cooldownMs;
                     const held = cooldownMs >= 60_000 ? `${Math.round(cooldownMs / 60_000)} min` : `${Math.round(cooldownMs / 1_000)}s`;
-                    log(`! inventory sweep timed out ${consecutiveTimeouts}× in a row — running the inventory in-thread for ${held}`);
+                    log(`! inventory sweep timed out ${consecutiveTimeouts}× in a row — extended worker timeout for ${held}`);
                 }
-                reject(new Error(`inventory sweep exceeded ${timeoutMs / 1000}s`));
+                reject(new Error(`inventory sweep exceeded ${budgetMs / 1000}s`));
                 // A stuck worker is not coming back; the next call spawns a fresh one.
                 if (worker === live) worker = null;
                 void live.w.terminate();
-            }, timeoutMs);
+            }, budgetMs);
             timer.unref();
             pending.set(id, { resolve, reject, timer });
             live.owed.add(id);
             live.w.postMessage(id);
-        });
+        }).finally(() => { live.sweep = undefined; });
+        return live.sweep;
     };
 
     const close = (): void => {

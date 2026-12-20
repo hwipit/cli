@@ -165,6 +165,11 @@ a two-minute idle heartbeat. The phone picker stays in sync with no
 manual configuration, and an idle listener costs the backend a fraction
 of what a fixed 5-second report cycle would.
 
+If three consecutive inventory sweeps exceed 20 seconds each, the listener
+allows up to two minutes per sweep for the next five minutes. Slow tmux
+queries stay on the worker so the listener can keep handling WebSocket
+traffic while the phone waits for a fresh session list.
+
 ### Live timeline
 
 While a session is working, the phone can draw what the agent is doing right

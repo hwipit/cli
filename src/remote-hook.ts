@@ -23,9 +23,9 @@
  * the only way text becomes a prompt without one is the user's own keyboard,
  * since a phone answer to a hwip_ask comes back as a tool_result and never
  * reaches a prompt hook. The user is back, so the mode ends here (gate.ts
- * clearRemoteActive) and the hook says so once.
+ * clearRemoteActive) and the hook announces the transition.
  *
- * No marker and no live state → null (silent no-op); this hook only ever adds
+ * Codex also gets a short reminder on later keyboard prompts. This hook only adds
  * context and must never block a prompt.
  */
 import { readFileSync, unlinkSync } from 'fs';
@@ -88,7 +88,7 @@ This user message arrived from the user's phone via Hwip agent chat (verified by
 //   until compaction, and the compaction summary then restated the rules).
 //   The additionalContext note stays short on every phone prompt.
 // Sliced on that turn only — this command runs on every prompt submit, and
-// the common path is a silent no-op. Exported for the tests.
+// keyboard prompts never need the full contract. Exported for the tests.
 export const remoteEntrySections = (): string =>
   ['When hwip_ask is MANDATORY', 'When hwip_ask is the DEFAULT', 'Sticky REMOTE mode', 'When to use AskUserQuestion vs hwip_ask']
     .map((heading) => coreSection(HWIP_CORE_HOOK_DRIVEN, heading))
@@ -98,15 +98,11 @@ const ONE_WAY_CONTEXT = `# System note (Hwip remote-origin detect)
 
 This user message arrived from the user's phone via Hwip agent chat (verified by the listener — exact text match), but no hook id is configured (neither \`HWIP_HOOK_ID\` nor \`hookId\` in ~/.hwip/config.json), so the two-way tool (hwip_ask) is unavailable. Make your final message self-contained — the completion push is the user's only feedback channel. If you have not already mentioned it this session, tell the user once that running \`npx @hwip/cli setup\` upgrades this into a two-way remote session (buttons + text replies from the phone).`;
 
-/**
- * The first prompt a remote session's user types at the terminal. Emitted
- * once — the state is cleared with it, so every later terminal turn is a
- * silent no-op. Kept in step with the wording in
- * plugin/hooks/hwip-remote.sh.
- */
+const TERMINAL_CONTEXT = 'Hwip NORMAL mode. The user typed at the terminal. Ask questions at the terminal or in prose. Do not use `hwip_ask` unless the user requests it or returns by phone.';
+
 const EXIT_CONTEXT = `# System note (Hwip)
 
-The user typed this prompt at the terminal, so this session has LEFT sticky REMOTE mode — answer normally (the NORMAL branch of your Hwip rules) and do not end this response with \`hwip_ask\` just to keep the loop alive. One rule still holds: if you actually ask the user something, ask it with \`hwip_ask\`. Re-entry is automatic the moment they send another message from their phone.`;
+This session has LEFT sticky REMOTE mode. ${TERMINAL_CONTEXT}`;
 
 export const isRemoteHookAgent = (raw: string): raw is RemoteHookAgent =>
   (REMOTE_HOOK_AGENTS as readonly string[]).includes(raw);
@@ -148,8 +144,6 @@ export const runRemoteHook = (
   const origin = remoteOrigin(prompt, cwd, now);
 
   if (origin === 'phone') {
-    // Resolved on the two branches that need it, not up front — the common
-    // no-marker path never reads the config file.
     if (!resolveHookId(env)) return emit(ONE_WAY_CONTEXT);
     // Only a two-way session has a mode to stay in — without hwip_ask there is
     // nothing for a later turn to be reminded of, so no state is recorded.
@@ -159,11 +153,16 @@ export const runRemoteHook = (
     return emit(entering ? `${TWO_WAY_CONTEXT}\n\n${remoteEntrySections()}` : TWO_WAY_CONTEXT);
   }
 
-  if (origin === 'keyboard' && isRemoteActive(cwd, now) && resolveHookId(env)) {
+  if (origin !== 'keyboard') return null;
+  const active = isRemoteActive(cwd, now);
+  if ((!active && agent !== 'codex') || !resolveHookId(env)) return null;
+  if (active) {
     clearRemoteActive(cwd);
     return emit(EXIT_CONTEXT);
   }
-  return null;
+  // Codex may still have the REMOTE instructions in its transcript after
+  // an interrupted ask, expiry, or another session clearing the shared cwd state.
+  return emit(TERMINAL_CONTEXT);
 };
 
 /**

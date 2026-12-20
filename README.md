@@ -260,6 +260,10 @@ NORMAL branch of the core (about a quarter of it), since it is read on every
 turn; the hook injects the REMOTE sections in full on the turn a phone
 message enters REMOTE, the way the Claude Code plugin's hooks do.
 
+For each confirmed terminal prompt in two-way mode, the Codex hook tells the
+agent to ask questions in the terminal. This overrides earlier phone instructions
+even if the project’s REMOTE state has already expired or been cleared.
+
 `hwip cursor` has no remote-origin hook, so it never enters sticky REMOTE
 mode by itself. **Just ask for it** — one line, once per session:
 

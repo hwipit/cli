@@ -40,7 +40,7 @@ const ANSWER_TIMEOUT = 10_000;
 const gaveUp = (log: ReturnType<typeof vi.fn>): boolean =>
     log.mock.calls.some((c) => /in-thread from now on/.test(String(c[0])));
 const cooledDown = (log: ReturnType<typeof vi.fn>): boolean =>
-    log.mock.calls.some((c) => /in-thread for \d+ ?(min|s)/.test(String(c[0])));
+    log.mock.calls.some((c) => /extended worker timeout for \d+ ?(min|s)/.test(String(c[0])));
 const degraded = (log: ReturnType<typeof vi.fn>): boolean => gaveUp(log) || cooledDown(log);
 
 /**
@@ -108,18 +108,7 @@ describe('inventory offload — a timed-out worker is not a failed worker', () =
     });
 });
 
-/**
- * The escape hatch the exit-judgment fix exposed.
- *
- * A sweep that overruns the timeout is terminated and the next one starts a
- * fresh worker from nothing, so on a host where a cold sweep cannot finish
- * inside the timeout the offload makes no progress at all and the daemon stops
- * reporting entirely. Before the exit judgment was fixed this escaped by
- * accident — the terminated worker's exit was misread as a failure, which
- * degraded to in-thread. Losing that accident must not cost the daemon its
- * reports, so the degrade is now deliberate and takes consecutive timeouts.
- */
-describe('inventory offload — repeated timeouts degrade on purpose', () => {
+describe('inventory offload — repeated timeouts give slow workers longer', () => {
     it('keeps trying workers below the threshold', async () => {
         const log = vi.fn();
         const offload = startInventoryOffload(inThread, log, join(FIXTURES, 'hangs.cjs'), TIMEOUT);
@@ -133,15 +122,21 @@ describe('inventory offload — repeated timeouts degrade on purpose', () => {
         }
     });
 
-    it('degrades in-thread once sweeps time out MAX times in a row', async () => {
+    it('bounds even the extended wait without blocking the listener', async () => {
         const log = vi.fn();
         const offload = startInventoryOffload(inThread, log, join(FIXTURES, 'hangs.cjs'), TIMEOUT);
+        useFakeClock();
         try {
-            for (let i = 0; i < MAX_CONSECUTIVE_TIMEOUTS; i++) {
-                await expect(offload.collect()).rejects.toThrow(/exceeded/);
-            }
-            // The daemon reports again from here, slowly, instead of not at all.
-            expect(await offload.collect()).toBe(IN_THREAD);
+            for (let i = 0; i < MAX_CONSECUTIVE_TIMEOUTS; i++) await sweepTimesOut(offload);
+            const first = offload.collect();
+            const outcome = expect(first).rejects.toThrow(/exceeded 1.8s/);
+            await vi.advanceTimersByTimeAsync(TIMEOUT);
+            // A new socket opens while the old socket's sweep is still pending.
+            const reconnect = offload.collect();
+            const retry = expect(reconnect).rejects.toThrow(/exceeded 1.8s/);
+            await vi.advanceTimersByTimeAsync(TIMEOUT * 5);
+            await Promise.all([outcome, retry]);
+            expect(reconnect).toBe(first);
             // A cooldown, not a verdict: timing out is a statement about the
             // host right now, and the host is allowed to get better.
             expect(cooledDown(log)).toBe(true);
@@ -178,14 +173,7 @@ describe('inventory offload — repeated timeouts degrade on purpose', () => {
         }
     });
 
-    /**
-     * The give-up is a cooldown, not a verdict. A load spike long enough to
-     * overrun three sweeps used to cost the offload for the life of the daemon,
-     * which put the blocking sweep back on the event loop the worker exists to
-     * protect — measured 2026-09-18 as a 5 s timer firing at a median of 28.5 s
-     * and a WebSocket torn down every 1-3 minutes.
-     */
-    it('goes back to the worker once the cooldown passes', async () => {
+    it('reports from the worker during and after the cooldown', async () => {
         const log = vi.fn();
         const dir = mkdtempSync(join(tmpdir(), 'hwip-offload-'));
         const marker = join(dir, 'answer');
@@ -195,10 +183,9 @@ describe('inventory offload — repeated timeouts degrade on purpose', () => {
         const offload = startInventoryOffload(inThread, log, join(FIXTURES, 'marker.cjs'), TIMEOUT, cooldown);
         try {
             for (let i = 0; i < MAX_CONSECUTIVE_TIMEOUTS; i++) await sweepTimesOut(offload);
-            expect(await offload.collect()).toBe(IN_THREAD);
             expect(cooledDown(log)).toBe(true);
-            // The spike passes. So must the give-up.
             writeFileSync(marker, '');
+            expect((await offload.collect()).sessions.map((s) => s.name)).toEqual(['hwip-from-worker']);
             await vi.advanceTimersByTimeAsync(cooldown + 50);
             expect((await offload.collect()).sessions.map((s) => s.name)).toEqual(['hwip-from-worker']);
         } finally {
@@ -212,17 +199,15 @@ describe('inventory offload — repeated timeouts degrade on purpose', () => {
         const log = vi.fn();
         const cooldown = 150;
         const offload = startInventoryOffload(inThread, log, join(FIXTURES, 'hangs.cjs'), TIMEOUT, cooldown);
+        useFakeClock();
         try {
-            for (let i = 0; i < MAX_CONSECUTIVE_TIMEOUTS; i++) {
-                await expect(offload.collect()).rejects.toThrow(/exceeded/);
-            }
-            expect(await offload.collect()).toBe(IN_THREAD);
-            await new Promise((resolve) => setTimeout(resolve, cooldown + 50));
-            // One probe sweep is the whole price of finding out. Spending three
-            // again would be three full timeouts with no inventory at all, on a
-            // host that has already shown it cannot finish one.
-            await expect(offload.collect()).rejects.toThrow(/exceeded/);
-            expect(await offload.collect()).toBe(IN_THREAD);
+            for (let i = 0; i < MAX_CONSECUTIVE_TIMEOUTS; i++) await sweepTimesOut(offload);
+            expect(cooledDown(log)).toBe(true);
+            log.mockClear();
+            await vi.advanceTimersByTimeAsync(cooldown + 50);
+            await sweepTimesOut(offload);
+            expect(cooledDown(log)).toBe(true);
+            expect(gaveUp(log)).toBe(false);
         } finally {
             offload.close();
         }

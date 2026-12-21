@@ -123,3 +123,26 @@ describe('codex rules — tool approval reads blocked', () => {
         expect(classify(quoted).ruleId).not.toBe('codex-blocked-tool-approval');
     });
 });
+
+describe('Codex queued follow-up questions', () => {
+    const queue = '• Queued follow-up inputs\n  ? 1 question\n    ⇧← to answer';
+    const composer = '› Ask Codex to do anything';
+    const classify = (text: string) => evaluateState(text, 'codex', DEFAULT_MANIFEST);
+
+    it('reports the queued question without inventing answer buttons', () => {
+        const screen = `${queue}\n\n${composer}`;
+        expect(classify(screen)).toMatchObject({ state: 'blocked', ruleId: 'codex-blocked-queued-question' });
+        expect(parseBlockedDialog(screen, 'codex')).toBeUndefined();
+    });
+
+    it('outranks working and idle while multiple questions await answers', () => {
+        const screen = `• Working (2s • esc to interrupt)\n${queue.replace('1 question', '12 questions')}\n${composer}\n  ? for shortcuts`;
+        expect(classify(screen).state).toBe('blocked');
+    });
+
+    it('ignores queued messages, missing hints and a past question above a new turn', () => {
+        for (const past of [queue.replace('? 1 question', '1 message'), queue.split('⇧')[0], `${queue}\n${composer}\n• Answered.`]) {
+            expect(classify(`${past}\n${composer}\n  ? for shortcuts`).state).toBe('idle');
+        }
+    });
+});

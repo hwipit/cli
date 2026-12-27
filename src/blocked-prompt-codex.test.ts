@@ -129,10 +129,12 @@ describe('Codex queued follow-up questions', () => {
     const composer = '› Ask Codex to do anything';
     const classify = (text: string) => evaluateState(text, 'codex', DEFAULT_MANIFEST);
 
-    it('reports the queued question without inventing answer buttons', () => {
+    it('offers only an open action while the answers are hidden', () => {
         const screen = `${queue}\n\n${composer}`;
         expect(classify(screen)).toMatchObject({ state: 'blocked', ruleId: 'codex-blocked-queued-question' });
-        expect(parseBlockedDialog(screen, 'codex')).toBeUndefined();
+        const open = parseBlockedDialog(screen, 'codex');
+        expect(open?.options.map(o => o.keys)).toEqual([['shift-left']]);
+        expect(parseBlockedDialog(screen.replace('1 question', '1 question · 15s'), 'codex')?.id).toBe(open?.id);
     });
 
     it('outranks working and idle while multiple questions await answers', () => {
@@ -140,9 +142,50 @@ describe('Codex queued follow-up questions', () => {
         expect(classify(screen).state).toBe('blocked');
     });
 
+    it('keeps a question blocked as the countdown appears and expires during work', () => {
+        for (const suffix of ['', ' · 20s', ' · 15s', ' · 1s', '']) {
+            const pending = queue.replace('1 question', '1 question' + suffix);
+            const screen = `• Working (2s • esc to interrupt)\n${pending}\n${composer}\n  ← for agents`;
+            expect(classify(screen).ruleId).toBe('codex-blocked-queued-question');
+        }
+    });
+
     it('ignores queued messages, missing hints and a past question above a new turn', () => {
         for (const past of [queue.replace('? 1 question', '1 message'), queue.split('⇧')[0], `${queue}\n${composer}\n• Answered.`]) {
             expect(classify(`${past}\n${composer}\n  ? for shortcuts`).state).toBe('idle');
+        }
+    });
+});
+
+describe('Codex expanded questions', () => {
+    const panel = [
+        '• Queued follow-up inputs', '', '  어느 쪽을 선택할까요?', '',
+        '  › 1. 첫 번째', '    2. 두 번째', '       답변', '    3. Other', '',
+        '  enter submit   ⌃] skip   ⇧→ main prompt',
+    ].join('\n');
+    const read = (screen: string) => parseBlockedDialog(screen, 'codex');
+
+    it('binds only the visible named answers to the question and highlight', () => {
+        expect(evaluateState(panel, 'codex', DEFAULT_MANIFEST).state).toBe('blocked');
+        const prompt = read(panel);
+        expect(prompt?.question).toBe('어느 쪽을 선택할까요?');
+        expect(prompt?.options.map(o => [o.label, o.keys])).toEqual([
+            ['첫 번째', ['enter']], ['두 번째 답변', ['down', 'enter']],
+        ]);
+        const moved = read(panel.replace('› 1.', '  1.').replace('  2.', '› 2.'));
+        expect(moved?.options[0]?.keys).toEqual(['up', 'enter']);
+        expect(moved?.id).not.toBe(prompt?.id);
+        expect(promptStillShown(prompt!.id, panel)).toBe(true);
+        expect(promptStillShown(prompt!.id, panel.replace('두 번째', '세 번째'))).toBe(false);
+        expect(promptStillShown(prompt!.id, panel + '\n› Ask Codex to do anything')).toBe(false);
+        expect(read(panel.replace('어느', '다른'))?.id).not.toBe(prompt?.id);
+    });
+
+    it('refuses stale, clipped, ambiguous and free-text panels', () => {
+        for (const invalid of [panel + '\n› New prompt', panel.replace('3. Other', '4. Other'),
+            panel.replace('› 1.', '  1.'), panel.replace('3. Other', '3. Incomplete'),
+            panel.replace('  2.', '› 2.'), panel.replace('› 1.', '  1.').replace('  3.', '› 3.')]) {
+            expect(read(invalid)).toBeUndefined();
         }
     });
 });

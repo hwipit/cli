@@ -189,6 +189,47 @@ const CODEX_QUESTION = /^\s*(Would you like to (?:run the following command|make
 const CODEX_OPTION = /^\s*(›)?\s*(\d{1,2})\.\s+(\S.*)$/;
 const CODEX_META = /^\s*(Environment|Reason|Description|Destination):\s*(.*)$/;
 
+// Codex 0.180.0 hides the answers until Shift+Left. Opening is a separate
+// prompt: never send Enter on the strength of a collapsed question count.
+const parseCodexQuestion = (pane: string): ParsedPrompt | undefined => {
+    const lines = pane.trimEnd().split('\n').slice(-48).map(l => l.trimEnd());
+    const header = lines.lastIndexOf('• Queued follow-up inputs');
+    if (header < 0) return undefined;
+    const rows = lines.slice(header + 1).filter(l => l.trim());
+    const count = rows.findIndex(l => /^ +\? [1-9]\d* questions?(?: · \d+s)?$/.test(l));
+    if (count >= 0 && rows[count + 1]?.trim() === '⇧← to answer'
+        && rows[count + 2]?.startsWith('›') && rows.slice(count + 3).every(l => l.startsWith(' '))) {
+        const question = rows[count]!.trim().slice(2).replace(/ · \d+s$/, '');
+        return {
+            id: idOf(['codex-queue', question]), title: 'Codex', question, detail: [],
+            options: [{ n: 1, label: '질문 열기 · Open question', keys: ['shift-left'] }],
+        };
+    }
+
+    const footer = rows.findIndex(l => /^ +enter submit\b/.test(l));
+    if (footer < 0 || !/^enter submit\s+⌃\] skip\s+⇧→ (?:main prompt|prev question)(?:\s+⇧← (?:next question|queued messages))?$/
+        .test(rows.slice(footer).map(l => l.trim()).join(' '))) return undefined;
+    const body = rows.slice(0, footer);
+    const first = body.findIndex(l => CODEX_OPTION.test(l));
+    if (first < 1) return undefined;
+    const question = body.slice(0, first).map(l => l.trim()).join(' ');
+    const options: { n: number; label: string; selected: boolean }[] = [];
+    for (const line of body.slice(first)) {
+        const match = CODEX_OPTION.exec(line);
+        if (match) {
+            options.push({ n: Number(match[2]), label: match[3]!, selected: match[1] === '›' });
+        } else if (/^ {7,}\S/.test(line) && options.length > 0) {
+            options[options.length - 1]!.label += ' ' + line.trim();
+        } else return undefined;
+    }
+    // The final Other opens an editor. A missing last row may mean a
+    // scrolled list, and moving out of a draft could discard typed text.
+    const last = options.at(-1);
+    if (!last || last.selected || !/^Other(?: \(write an answer\))?$/.test(last.label)) return undefined;
+    const prompt = assemble({ region: rows, title: 'Codex', detail: [], question, options });
+    return prompt && { ...prompt, options: prompt.options.slice(0, -1) };
+};
+
 /**
  * Codex's tool approval (codex-cli 0.166.0): the question, `Reason:`/`Description:`/`Destination:` lines and the
  * `$ command`, numbered answers with `›` on the highlighted one, then `Press enter to confirm or esc to cancel`. The
@@ -694,7 +735,10 @@ const READERS: Partial<Record<AgentKind, (pane: string) => ParsedPrompt | undefi
         const plain = stripEscapes(pane);
         return parsePiSelect(plain) ?? parsePiQuestion(plain);
     },
-    codex: (pane) => parseCodexDialog(stripEscapes(pane)),
+    codex: (pane) => {
+        const plain = stripEscapes(pane);
+        return parseCodexDialog(plain) ?? parseCodexQuestion(plain);
+    },
     opencode: (pane) => {
         const rows = pane.split('\n').map(withColours);
         return parseOpencodePermission(rows) ?? parseOpencodeQuestion(rows);

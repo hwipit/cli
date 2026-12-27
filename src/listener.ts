@@ -719,6 +719,7 @@ const ALLOWED_KEYS = new Map<string, string>([
     ['up', 'Up'],
     ['down', 'Down'],
     ['left', 'Left'],
+    ['shift-left', 'S-Left'], // Open a queued Codex question.
     ['right', 'Right'],
     ['enter', 'Enter'],
     ['tab', 'Tab'],

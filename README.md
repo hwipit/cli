@@ -264,9 +264,11 @@ For each confirmed terminal prompt in two-way mode, the Codex hook tells the
 agent to ask questions in the terminal. This overrides earlier phone instructions
 even if the project’s REMOTE state has already expired or been cleared.
 
-When Codex shows a queued question with `⇧← to answer` above the composer,
-the listener reports `blocked` so the phone can notify you. Tap **⇧←** (Shift+Left) on the Hwip
-terminal key bar to open the question in Codex, then choose an answer. The queue shows no choices for phone buttons.
+When Codex shows a queued question, tap **Open question** in Hwip or
+press **⇧←** on the terminal key bar. Opening sends no answer. Once the
+listener reads the expanded list, choose a named answer on the waiting
+card. The listener checks the question and highlight again before sending
+the keys. Use the terminal for free text or an incomplete list.
 
 `hwip cursor` has no remote-origin hook, so it never enters sticky REMOTE
 mode by itself. **Just ask for it** — one line, once per session:

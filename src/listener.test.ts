@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { mkdirSync, mkdtempSync, existsSync, readFileSync, rmSync, utimesSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { parseBlockedDialog } from './blocked-prompt.js';
 import { groupOf } from './config.js';
 import type { ShellAuditEntry } from './shell-audit.js';
 import { projectHash } from './gate.js';
@@ -595,6 +596,12 @@ describe('handlePush — type: file (ADR-0013 receive half)', () => {
 });
 
 describe('resolveKeys', () => {
+    it('opens a queued Codex question without sending an answer', () => {
+        const pane = '• Queued follow-up inputs\n  ? 1 question · 15s\n    ⇧← to answer\n› Ask Codex to do anything';
+        const prompt = parseBlockedDialog(pane, 'codex');
+        expect(prompt?.options.map(option => resolveKeys(option.keys))).toEqual([['S-Left']]);
+    });
+
     it('maps whitelisted names (case/space-insensitive) to tmux tokens', () => {
         expect(resolveKeys(['Escape', 'up', ' Down ', 'LEFT', 'right', 'enter'])).toEqual([
             'Escape', 'Up', 'Down', 'Left', 'Right', 'Enter',

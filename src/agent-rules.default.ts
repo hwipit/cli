@@ -18,7 +18,7 @@
  *   still be working underneath, so it must not change the state.
  *
  * Every agent here carries the same rules the server manifest publishes
- * (hwip server/src/agent-rules/manifest.json, version 2026.12.21.1 — the hwip mirror of this rule merges and deploys before this cli ships),
+ * (hwip server/src/agent-rules/manifest.json, version 2026.12.27.1 — the hwip mirror of this rule merges and deploys before this cli ships),
  * so a listener that never reaches the endpoint classifies them too. A fetched
  * manifest replaces this bundle whole for state reports; schedules read only
  * this bundle. An agent without rules here
@@ -29,7 +29,7 @@ import { ENGINE_VERSION, type DetectionManifest } from './agent-state.js';
 
 export const DEFAULT_MANIFEST: DetectionManifest = {
     engineVersion: ENGINE_VERSION,
-    version: '2026.12.21.1',
+    version: '2026.12.27.1',
     agents: {
         claude: [
             {
@@ -181,13 +181,21 @@ export const DEFAULT_MANIFEST: DetectionManifest = {
                 ],
             },
             {
+                id: 'codex-blocked-open-question',
+                state: 'blocked',
+                priority: 900,
+                tailLines: 40,
+                contains: ['Queued follow-up inputs'],
+                regex: ['^ +enter submit\\s+⌃\\] skip\\s+⇧→ [a-z ]+(?:\\s+⇧← [a-z ]+)?\\s*\\z'],
+            },
+            {
                 // The queue sits above the live composer. Only indented status lines may follow it.
                 id: 'codex-blocked-queued-question',
                 state: 'blocked',
                 priority: 900,
                 tailLines: 7,
                 contains: ['Queued follow-up inputs'],
-                regex: ['^\\s*\\? [1-9]\\d* questions?\\s+⇧← to answer\\s+›[^\\n]*(?:\\n +.*)*\\z'],
+                regex: ['^\\s*\\? [1-9]\\d* questions?(?: · [0-9]+s)?\\s+⇧← to answer\\s+›[^\\n]*(?:\\n +.*)*\\z'],
             },
             {
                 id: 'codex-working-interrupt-hint',

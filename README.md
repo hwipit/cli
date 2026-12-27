@@ -265,8 +265,8 @@ agent to ask questions in the terminal. This overrides earlier phone instruction
 even if the project’s REMOTE state has already expired or been cleared.
 
 When Codex shows a queued question with `⇧← to answer` above the composer,
-the listener reports `blocked` so the phone can notify you. Open the question
-in Codex to answer it. The queue shows no choices for phone buttons.
+the listener reports `blocked` so the phone can notify you. Tap **⇧←** (Shift+Left) on the Hwip
+terminal key bar to open the question in Codex, then choose an answer. The queue shows no choices for phone buttons.
 
 `hwip cursor` has no remote-origin hook, so it never enters sticky REMOTE
 mode by itself. **Just ask for it** — one line, once per session:

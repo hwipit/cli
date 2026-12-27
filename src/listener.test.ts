@@ -603,6 +603,7 @@ describe('resolveKeys', () => {
 
     it('maps tab, backspace, and the extended editing keys to tmux tokens', () => {
         expect(resolveKeys(['tab', 'BackSpace'])).toEqual(['Tab', 'BSpace']);
+        expect(resolveKeys(['shift-left'])).toEqual(['S-Left']);
         expect(resolveKeys(['backtab', 'delete', 'Space'])).toEqual(['BTab', 'DC', 'Space']);
     });
 

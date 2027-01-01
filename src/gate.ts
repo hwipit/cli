@@ -162,6 +162,7 @@ export const projectHash = (dir: string): string => String(posixCksum(Buffer.fro
 // reader is held to the same semantics by the plugin's test suite.
 
 /** Marker path for a project hash: `<stateDir>/remote-<cksum(projectDir)>`. */
+export { remoteScope } from '@hwip/mcp-server/dist/session-route.js';
 export const remoteMarkerPath = (hash: string): string => join(stateDir(), `remote-${hash}`);
 
 /**

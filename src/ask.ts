@@ -20,7 +20,7 @@
 import { randomUUID } from 'node:crypto';
 import { keyIsFromFile, loadConfig, resolveBaseUrl, resolvedEnv, resolveHookId } from './config.js';
 import { agentSessionContext } from './agent-session.js';
-import { clearRemoteActive, stateDir, touchRemoteActive } from './gate.js';
+import { clearRemoteActive, remoteScope, stateDir, touchRemoteActive } from './gate.js';
 import { AUTH_HINT, httpFailureMessage, isConfigFailure, isInvalidUrl, isRedirectRefusal, isUnsendableHeader, networkFailureMessage, neverConnected, readJsonBody } from './http-failure.js';
 import { warnInsecureUrl } from './insecure-url.js';
 import { flagOn } from './args.js';
@@ -678,6 +678,8 @@ export const handleAsk = async (args: Record<string, string | boolean>): Promise
     const timeoutSeconds = typeof args.timeout === 'string' ? Number(args.timeout) : 60;
     const acceptsExit = flagOn(args, 'accepts-exit');
     const windowSeconds = Number.isFinite(timeoutSeconds) && timeoutSeconds > 0 ? timeoutSeconds : 60;
+    const origin = agentSessionContext();
+    const scope = remoteScope(process.cwd(), origin?.agentSessionName);
     const outcome = await requestApproval(
         {
             apiKey,
@@ -687,7 +689,7 @@ export const handleAsk = async (args: Record<string, string | boolean>): Promise
             body: args.body as string | undefined,
             actions: parseActions(args.actions as string | undefined),
             timeoutSeconds: windowSeconds,
-            ...(agentSessionContext() ?? {}),
+            ...(origin ?? {}),
             acceptsExit,
             acceptsFiles: acceptsExit,
         },
@@ -700,7 +702,7 @@ export const handleAsk = async (args: Record<string, string | boolean>): Promise
     // extension hands `remote-hook pi` — pi's bash tool runs every command
     // there. Not detectProjectDir(): a CLAUDE_PROJECT_DIR leaked into a pi
     // launched from Claude Code would key another project's file.
-    const settled = acceptsExit ? settleRemote(outcome, process.cwd()) : {};
+    const settled = acceptsExit ? settleRemote(outcome, scope) : {};
     // `exitRemote` is the server's flag; the rules read `hwipState`.
     process.stdout.write(JSON.stringify({ ...outcome, exitRemote: undefined, ...settled }) + '\n');
     return outcome.answered ? 0 : 1;

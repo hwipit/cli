@@ -63,6 +63,16 @@ describe('runRemoteHook (ADR-0002, gemini/codex)', () => {
 
     const TWO_WAY = { HWIP_HOOK_ID: 'hook_123' } as NodeJS.ProcessEnv;
     const ONE_WAY = {} as NodeJS.ProcessEnv;
+    it('keeps simultaneous phone prompts and keyboard exits separate in one directory', () => {
+        writeRemoteMarker('tmux:room-a', 'first', () => NOW);
+        writeRemoteMarker('tmux:room-b', 'second', () => NOW);
+        const ask = (name: string, prompt: string) => runRemoteHook('codex', stdin(prompt, '/repo'),
+            { ...TWO_WAY, TMUX: 'socket', HWIP_AGENT_SESSION_NAME: name }, () => NOW);
+        expect(ask('room-a', 'first')).toContain('arrived from');
+        expect(ask('room-b', 'second')).toContain('arrived from');
+        expect(ask('room-a', 'keyboard')).toContain('LEFT sticky REMOTE');
+        expect(existsSync(join(stateHome, 'hwip', 'remote-active-' + projectHash('tmux:room-b')))).toBe(true);
+    });
 
     const contextOf = (out: string | null): string => {
         expect(out).not.toBeNull();

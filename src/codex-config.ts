@@ -52,6 +52,8 @@ const OWNED_KEY = /^(?:command|args)\s*=/;
 const commandLine = `command = "${MCP_BIN}"`;
 const argsLine = `args = [${MCP_SUBCOMMAND.map((a) => `"${a}"`).join(', ')}]`;
 const flagPair = `${AUTONAME_ENV} = "1"`;
+// A send can use a full 600 s retry window before the 600 s reply window.
+const timeoutLine = 'tool_timeout_sec = 1300';
 const envLine = `env = { ${flagPair} }`;
 
 /** `env = { … }` in hwip's table — known by its key, so a comment after it cannot hide it. */
@@ -69,7 +71,7 @@ const FLAG_ON = new RegExp(`(?:^|[\\s{,.])${FLAG}\\s*=\\s*["']1["']`);
  *  app, so the server inherits the shell's `HWIP_API_KEY`, and an unexpanded
  *  `"${HWIP_API_KEY}"` literal would shadow the ~/.hwip/config.json fallback
  *  with junk (the same reasoning as opencode's). */
-export const CODEX_MCP_TABLE = ['[mcp_servers.hwip]', commandLine, argsLine, envLine].join('\n');
+export const CODEX_MCP_TABLE = ['[mcp_servers.hwip]', commandLine, argsLine, timeoutLine, envLine].join('\n');
 
 /**
  * Walks a line of TOML outside its strings: `at(i, depth)` sees every character that is not
@@ -214,6 +216,8 @@ export const upsertHwipMcpTable = (config: string): string => {
     const end = withoutTrailingPreamble(lines, start, bodyEnd(lines, start));
     const kept = lines.slice(start + 1, end)
         .filter((line) => !OWNED_KEY.test(line.trim()) && !DOTTED_FLAG_KEY.test(line.trim()));
+    const timeout = kept.findIndex(line => /^\s*(?:"tool_timeout_sec"|'tool_timeout_sec'|tool_timeout_sec)\s*=/.test(line));
+    const budget = timeout === -1 ? timeoutLine : kept.splice(timeout, 1)[0];
     const inline = kept.findIndex((line) => INLINE_ENV.test(line.trim()));
     if (inline !== -1) kept[inline] = withFlag(kept[inline].trim());
     const ours = envTable !== -1 || inline !== -1 ? []
@@ -224,6 +228,7 @@ export const upsertHwipMcpTable = (config: string): string => {
         '[mcp_servers.hwip]',
         commandLine,
         argsLine,
+        budget,
         ...ours,
         ...kept,
         ...after.slice(end),

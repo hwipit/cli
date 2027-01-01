@@ -1,3 +1,4 @@
+import { sessionName } from './agent-session.js';
 /**
  * `hwip remote-hook <agent>` — prompt-submit hook handler for agents whose
  * hooks the cli installs directly: Gemini CLI (BeforeAgent), Codex CLI
@@ -8,7 +9,7 @@
  * The listener records every phone→pane text injection as a one-shot
  * marker (`remote-<hash>` in the hwip state dir) holding the epoch second
  * and sha256 of the injected text. When the submitted prompt matches that
- * record — same project (cksum of the cwd), fresh (≤15 min), and
+ * record — same tmux session (cwd outside tmux), fresh (≤15 min), and
  * byte-identical trimmed text — the hook emits additionalContext telling
  * the model the user is driving the session from their phone, which enters
  * sticky REMOTE mode.
@@ -38,7 +39,7 @@ import {
   isRemoteActive,
   projectHash,
   remoteDigest,
-  remoteMarkerPath,
+  remoteMarkerPath, remoteScope,
   touchRemoteActive,
 } from './gate.js';
 
@@ -117,10 +118,12 @@ export const runRemoteHook = (
   env: NodeJS.ProcessEnv = process.env,
   now: () => number = Date.now,
 ): string | null => {
+  let thread: string | undefined;
   let prompt: string;
   let cwd: string;
   try {
-    const input = JSON.parse(stdin) as { prompt?: unknown; cwd?: unknown };
+    const input = JSON.parse(stdin) as { prompt?: unknown; cwd?: unknown; session_id?: unknown };
+    if (agent === 'codex' && typeof input.session_id === 'string') thread = input.session_id;
     prompt = typeof input.prompt === 'string' ? input.prompt : '';
     cwd = typeof input.cwd === 'string' ? input.cwd : '';
   } catch {
@@ -141,27 +144,28 @@ export const runRemoteHook = (
   // Exactly one additionalContext per invocation, and the verdict decides
   // which: 'phone' enters, 'keyboard' leaves, 'unclear' says nothing and
   // leaves the mode as it was.
-  const origin = remoteOrigin(prompt, cwd, now);
+  const scope = remoteScope(cwd, sessionName(env, thread, cwd));
+  const origin = remoteOrigin(prompt, scope, now);
 
   if (origin === 'phone') {
     if (!resolveHookId(env)) return emit(ONE_WAY_CONTEXT);
     // Only a two-way session has a mode to stay in — without hwip_ask there is
     // nothing for a later turn to be reminded of, so no state is recorded.
-    const entering = !isRemoteActive(cwd, now);
-    touchRemoteActive(cwd, now);
+    const entering = !isRemoteActive(scope, now);
+    touchRemoteActive(scope, now);
     if (agent === 'pi') return emit(TWO_WAY_CONTEXT, remoteEntrySections());
     return emit(entering ? `${TWO_WAY_CONTEXT}\n\n${remoteEntrySections()}` : TWO_WAY_CONTEXT);
   }
 
   if (origin !== 'keyboard') return null;
-  const active = isRemoteActive(cwd, now);
+  const active = isRemoteActive(scope, now);
   if ((!active && agent !== 'codex') || !resolveHookId(env)) return null;
   if (active) {
-    clearRemoteActive(cwd);
+    clearRemoteActive(scope);
     return emit(EXIT_CONTEXT);
   }
   // Codex may still have the REMOTE instructions in its transcript after
-  // an interrupted ask, expiry, or another session clearing the shared cwd state.
+  // an interrupted ask, expiry, or a cleared state file.
   return emit(TERMINAL_CONTEXT);
 };
 

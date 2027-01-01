@@ -57,7 +57,7 @@ import {
     ListenerClaimLockError,
     type ListenerStart,
 } from './listener-process.js';
-import { projectHash, remoteDigest, remoteMarkerPath, stateDir } from './gate.js';
+import { projectHash, remoteDigest, remoteMarkerPath, remoteScope, stateDir } from './gate.js';
 import {
     continuedRunId,
     forgetSession,
@@ -5712,7 +5712,8 @@ const tryInject = (
     // No prompt hook reads a marker in a shell, and one left in that cwd could
     // flag a later identical agent prompt as sent from the phone.
     const cwd = probe.shellMarked ? null : (deps.paneCwd ?? defaultPaneCwd)(session);
-    const marked = cwd !== null && writeRemoteMarker(cwd, text);
+    const scope = cwd === null ? null : remoteScope(cwd, session);
+    const marked = scope !== null && writeRemoteMarker(scope, text);
     const ok = opts.submit
         ? (deps.inject ?? injectKeys)(session, text)
         : (deps.insertText ?? pasteText)(session, text);
@@ -5727,7 +5728,7 @@ const tryInject = (
         if (probe.shellMarked) auditShellInput({ session, probe, kind: opts.submit ? 'body' : 'insert', text }, deps);
     } else {
         deps.noteRefusal?.('inject_failed');
-        if (marked) clearRemoteMarker(cwd);
+        if (marked) clearRemoteMarker(scope);
     }
     return ok;
 };

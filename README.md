@@ -221,6 +221,12 @@ an answerable `hwip_ask`).
 | Pi | `before_agent_start` → `hwip remote-hook pi` (via extension) | `hwip setup` |
 | Cursor CLI | — none yet | — |
 
+The listener and prompt hooks isolate phone input and REMOTE mode by tmux
+session and creation time. Codex Stop uses the hook's root session id to
+identify the pane. If there is no unique match, it sends the automatic
+notification without a session binding. Setup adds `tool_timeout_sec = 1300` for Hwip to cover a send
+retry and a full reply window. An existing custom timeout is preserved.
+
 **Subagents (view-only).** A subagent shows up on your phone as a child of its
 parent card, named `<session>.<n>` — it streams live, but input, keys, exit,
 resume and forget are all refused: you watch from the phone and answer at the

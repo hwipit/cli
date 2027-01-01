@@ -13,6 +13,12 @@ trust_level = "trusted"
 `;
 
 describe('upsertHwipMcpTable', () => {
+    it('allows a full ask and send retry, preserving an explicit custom timeout', () => {
+        expect(upsertHwipMcpTable('')).toContain('tool_timeout_sec = 1300');
+        const custom = upsertHwipMcpTable('[mcp_servers.hwip]\ntool_timeout_sec = 1500\n');
+        expect(custom.match(/tool_timeout_sec/g)).toHaveLength(1);
+        expect(custom).toContain('1500');
+    });
     it('appends the table to a config that has none', () => {
         const out = upsertHwipMcpTable(USER_CONFIG);
         expect(out).toContain(CODEX_MCP_TABLE);

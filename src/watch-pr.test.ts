@@ -194,7 +194,11 @@ while (Date.now() < start) { /* barrier: all takers begin together */ }
 try { fileState(process.argv[2], 'https://github.com/acme/app/pull/12'); console.log('won'); setTimeout(() => {}, 1500); }
 catch (err) { console.log('lost ' + (err instanceof Error ? err.message : err)); }
 `);
-        buildSync({ entryPoints: [entry], outfile: out, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' });
+        buildSync({
+            entryPoints: [entry], outfile: out, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent',
+            // Bundled CommonJS dependencies load Node built-ins through require.
+            banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+        });
 
         for (let round = 0; round < 3; round += 1) {
             writeFileSync(join(dir, 'acme__app__12.json.lock'), '2147483646');

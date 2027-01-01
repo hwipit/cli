@@ -1,3 +1,4 @@
+import { codexPaneForId } from '@hwip/mcp-server/dist/session-route.js';
 import { execFileSync } from 'node:child_process';
 import { listenerDeviceId } from './listener-device-id.js';
 
@@ -19,19 +20,55 @@ import { listenerDeviceId } from './listener-device-id.js';
  * and `hwip ask` (ask.ts). The MCP server has its own copy of the same rule
  * (mcp-server/src/config.ts) because it is a separate package.
  */
-export const agentSessionContext = (): { agentDeviceId: string; agentSessionName: string } | null => {
-    if (!process.env.TMUX) return null;
-    // A pi subagent pane carries its own wire name (<#S>.<pane> — the
-    // listener's naming) in this env, set by the extension for its notify
-    // children. It wins over #S, which would file the push under the parent.
-    const fromEnv = process.env.HWIP_AGENT_SESSION_NAME?.trim();
-    if (fromEnv) return { agentDeviceId: listenerDeviceId(), agentSessionName: fromEnv };
-    let name: string;
+function currentPane(env: NodeJS.ProcessEnv, requireAncestor: boolean) {
+    const pane = env.TMUX_PANE;
+    if (!env.TMUX || !pane || !/^%\d+$/.test(pane)) return;
     try {
-        name = execFileSync('tmux', ['display-message', '-p', '#S'], { encoding: 'utf-8' }).trim();
+        const opts = { encoding: 'utf8', timeout: 1500, stdio: 'pipe' } as const;
+        const row = execFileSync('tmux', ['display-message', '-p', '-t', pane, '#{pane_id} #{pane_pid} #S'], opts);
+        const match = row.trim().match(/^(%\d+) (\d+) (.+)$/);
+        if (!match || match[1] !== pane) return;
+        if (requireAncestor) {
+            // A daemon can inherit a valid pane belonging to an unrelated client.
+            const table = execFileSync('ps', ['-axo', 'pid=,ppid='], opts);
+            const parents = new Map(table.trim().split('\n').map(line => {
+                const [child, parent] = line.trim().split(/\s+/);
+                return [child, parent] as const;
+            }));
+            let pid: string | undefined = String(process.pid);
+            for (let hop = 0; pid && pid !== match[2] && hop < 12; hop++) pid = parents.get(pid);
+            if (pid !== match[2]) return;
+        }
+        return { pane, name: match[3] };
     } catch {
-        return null;
+        return undefined;
     }
-    if (!name) return null;
-    return { agentDeviceId: listenerDeviceId(), agentSessionName: name };
+}
+
+export function sessionName(env: NodeJS.ProcessEnv = process.env, thread = env.CODEX_THREAD_ID, cwd = process.cwd()): string | undefined {
+    if (env.TMUX && env.HWIP_AGENT_SESSION_NAME?.trim()) return env.HWIP_AGENT_SESSION_NAME.trim();
+    return currentPane(env, !!thread)?.name ?? (thread ? codexPaneForId(thread, cwd)?.name : undefined);
+}
+
+export const agentSessionContext = (): { agentDeviceId: string; agentSessionName: string } | null => {
+    const name = sessionName();
+    return name ? { agentDeviceId: listenerDeviceId(), agentSessionName: name } : null;
 };
+
+/** A shared Codex daemon inherits another pane's environment. Read the
+ * root session from Stop JSON before checking presence or sending. */
+export function bindCodexStop(input: string | null, env: NodeJS.ProcessEnv): boolean {
+    let event;
+    if (input === null) return false;
+    if (!input) return true;
+    try { event = JSON.parse(input); } catch { return false; }
+    if (event?.hook_event_name !== 'Stop' || typeof event.session_id !== 'string') return true;
+    const rollout = typeof event.transcript_path === 'string' && event.transcript_path.includes('/rollout-');
+    if (!rollout && !/^[0-9a-f]{8}-[0-9a-f]{4}-7/i.test(event.session_id) && !env.CODEX_THREAD_ID) return true;
+    const target = currentPane(env, true) ?? codexPaneForId(event.session_id, typeof event.cwd === 'string' ? event.cwd : process.cwd());
+    if (!target) return false;
+    env.HWIP_AGENT_SESSION_NAME = target.name;
+    env.CODEX_THREAD_ID = event.session_id;
+    env.TMUX_PANE = target.pane;
+    return true;
+}

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync } from 'child_process';
+import { bindCodexStop, sessionName } from './agent-session.js';
 import { HwipHook } from './hwip-hook.js';
 import { AuthenticationError, QuotaExceededError, HwipError } from './errors.js';
 import { asksForUsage, badFlagValue, flagOn, parseCliArgv, unknownFlags } from './args.js';
@@ -173,15 +174,27 @@ const handleTrust = async (args: Record<string, string | boolean>): Promise<numb
 };
 
 /** Current tmux session name (the rename key), or null when not inside tmux. */
-const detectCurrentTmuxSession = (): string | null => {
-  if (!process.env.TMUX) return null;
-  try {
-    const name = execFileSync('tmux', ['display-message', '-p', '#S'], { encoding: 'utf-8' }).trim();
-    return name || null;
-  } catch {
-    return null;
-  }
-};
+const detectCurrentTmuxSession = (): string | null => sessionName() ?? null;
+
+/** Other --auto integrations can leave stdin open. Avoid waiting for EOF indefinitely. */
+const stopInput = (): Promise<string | null> => new Promise(resolve => {
+  const stream = process.stdin;
+  if (stream.isTTY) return resolve('');
+  let input = '';
+  const done = () => finish(input);
+  const failed = () => finish(null);
+  const finish = (result: string | null) => {
+    clearTimeout(timer);
+    stream.off('data', append).off('end', done).off('error', failed).pause();
+    resolve(result);
+  };
+  const append = (chunk: Buffer) => {
+    input += chunk.toString();
+    if (input.length > 4 * 1024 * 1024) failed();
+  };
+  const timer = setTimeout(failed, 500);
+  stream.on('data', append).once('end', done).once('error', failed);
+});
 
 /**
  * `hwip rename "<name>"` — set THIS agent session's display name in the app.
@@ -488,6 +501,13 @@ const handleNotify = async (args: Record<string, string | boolean>): Promise<num
   // it pushes only when the user has left the terminal (presence.ts).
   const isAuto = flagOn(args, 'auto');
   if (isAuto) {
+    if (!args.session && !bindCodexStop(await stopInput(), process.env)) {
+      // Keep the completion notice, without attaching it to an unrelated chat.
+      delete process.env.TMUX;
+      delete process.env.TMUX_PANE;
+      delete process.env.HWIP_AGENT_SESSION_NAME;
+      delete process.env.CODEX_THREAD_ID;
+    }
     const marker = normalizeMarker(typeof args.marker === 'string' ? args.marker : undefined);
     const pushMode = readPushMode(projectDir);
     const verdict = decidePush({

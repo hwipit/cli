@@ -34,7 +34,7 @@ describe('registrations that turn auto names on', () => {
 });
 
 describe('codex config.toml', () => {
-    const table = (...body: string[]) => ['[mcp_servers.hwip]', 'command = "hwip"', 'args = ["mcp"]', ...body].join('\n');
+    const table = (...body: string[]) => ['[mcp_servers.hwip]', 'command = "hwip"', 'args = ["mcp"]', 'tool_timeout_sec = 1300', ...body].join('\n');
 
     it('writes the flag into a new table', () => {
         const out = upsertHwipMcpTable('model = "o4"\n');

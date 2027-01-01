@@ -1553,7 +1553,7 @@ describe('writeRemoteMarker (ADR-0002)', () => {
             { paneProbe: () => pane('claude'), inject: () => true, rateLimit: () => true, paneCwd: () => '/proj/app' },
         );
         expect(ok).toBe(true);
-        expect(existsSync(markerPath('/proj/app'))).toBe(true);
+        expect(existsSync(markerPath('tmux:hwip-app'))).toBe(true);
     });
 
     // No prompt hook reads a marker in a shell, and one left behind in that
@@ -1567,7 +1567,7 @@ describe('writeRemoteMarker (ADR-0002)', () => {
             },
         );
         expect(ok).toBe(true);
-        expect(existsSync(markerPath('/proj/shell'))).toBe(false);
+        expect(existsSync(markerPath('tmux:hwip-app-sh'))).toBe(false);
     });
 
     it('is on disk before the keys reach the pane — the prompt hook fires on that Enter', async () => {
@@ -1580,7 +1580,7 @@ describe('writeRemoteMarker (ADR-0002)', () => {
             { pushId: '1', type: 'agent.command', agentSessionName: 'hwip-app', body: 'hello' },
             {
                 paneProbe: () => pane('claude'),
-                inject: () => { markerAtInject = existsSync(markerPath('/proj/order')); return true; },
+                inject: () => { markerAtInject = existsSync(markerPath('tmux:hwip-app')); return true; },
                 rateLimit: () => true,
                 paneCwd: () => '/proj/order',
             },
@@ -1597,7 +1597,7 @@ describe('writeRemoteMarker (ADR-0002)', () => {
             { paneProbe: () => pane('claude'), insertText: () => true, rateLimit: () => true, paneCwd: () => '/proj/inserted' },
         );
         expect(ok).toBe(true);
-        expect(existsSync(markerPath('/proj/inserted'))).toBe(true);
+        expect(existsSync(markerPath('tmux:hwip-app'))).toBe(true);
     });
 
     it('is NOT written when the inject fails', async () => {
@@ -1605,7 +1605,7 @@ describe('writeRemoteMarker (ADR-0002)', () => {
             { pushId: '1', type: 'agent.command', agentSessionName: 'hwip-app', body: 'hello' },
             { paneProbe: () => pane('claude'), inject: () => false, rateLimit: () => true, paneCwd: () => '/proj/failed' },
         );
-        expect(existsSync(markerPath('/proj/failed'))).toBe(false);
+        expect(existsSync(markerPath('tmux:hwip-app'))).toBe(false);
     });
 
     it('is NOT written for key-event injections (no prompt to match)', async () => {
